@@ -1,0 +1,21 @@
+{
+  "name": "示例智能体",
+  "logs": "D:/AgentDemo/logs",
+  "workspace": "D:/AgentDemo/project",
+  "project": "示例项目",
+  "format": "jsonl",
+  "fields": {
+    "type": "event",
+    "timestamp": "time",
+    "name": "tool.name",
+    "id": "tool.id",
+    "arguments": "tool.args",
+    "status": "status"
+  },
+  "events": {
+    "begin": "start",
+    "invoke": "call",
+    "return": "result",
+    "finish": "end"
+  }
+}

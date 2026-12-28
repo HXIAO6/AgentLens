@@ -1,0 +1,206 @@
+/* 将最高频的三条操作路径放在统计图之前，按钮按屏幕宽度自动排列 */
+.guide {
+  display: grid;
+  grid-template-columns: 1fr 1.1fr;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.mission,
+.paths {
+  padding: 18px 21px;
+  border-radius: 15px;
+  border: 1px solid #dce6fa;
+  background: white;
+  min-width: 0;
+}
+.mission {
+  background: linear-gradient(115deg, #edf4ff, #f2f7ff 70%, #e4edff);
+  position: relative;
+  overflow: hidden;
+}
+.mission .row > svg {
+  color: #3665e8;
+  width: 21px;
+  height: 21px;
+}
+.mission p {
+  margin: 7px 0 12px;
+  font-size: 12px;
+  color: #476285;
+}
+.mission small {
+  font-size: 11px;
+  color: #315fb6;
+  background: #dfeaff;
+  padding: 4px 8px;
+  border-radius: 7px;
+}
+.mission button,
+.mission select {
+  padding: 8px 11px;
+}
+.paths {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 1fr;
+  align-items: stretch;
+  gap: 4px;
+  padding: 10px;
+}
+.paths button {
+  position: relative;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  padding: 14px;
+  border: none;
+  gap: 12px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.paths button + button {
+  border-left: 1px solid #edf1f6;
+}
+.paths button > svg:first-child {
+  width: 31px;
+  height: 31px;
+  padding: 6px;
+  border-radius: 9px;
+  color: #3a62dd;
+  background: #edf3ff;
+}
+.paths button:nth-child(2) > svg:first-child {
+  background: #e6f8f4;
+  color: #159285;
+}
+.paths button:nth-child(3) > svg:first-child {
+  background: #fff1df;
+  color: #cc7718;
+}
+.paths button > svg:last-child {
+  position: absolute;
+  right: 11px;
+  top: 18px;
+  color: #8796b0;
+  width: 15px;
+}
+.paths span {
+  max-width: 100%;
+}
+.paths small {
+  display: block;
+  margin-top: 6px;
+  font-weight: 400;
+  font-size: 12px;
+}
+.traceinfo {
+  padding: 15px;
+  border: 1px solid #dae6fc;
+  background: #f3f7ff;
+  border-radius: 12px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.traceinfo p {
+  margin: 4px 0;
+}
+.traceinfo strong {
+  font-size: 16px;
+}
+.step {
+  border-left: 2px solid #d8e5fa;
+  position: relative;
+  margin: 0 0 0 7px;
+  padding: 10px 0 8px 20px;
+}
+.step:before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  position: absolute;
+  left: -7px;
+  top: 13px;
+  background: #4265eb;
+  border: 2px solid white;
+  box-shadow: 0 0 0 2px #dae5ff;
+  border-radius: 50%;
+}
+.step.fail:before {
+  background: #ef7e36;
+}
+.step.tool:before {
+  background: #21b697;
+}
+.step pre {
+  margin: 7px 0;
+}
+.warning {
+  padding: 8px;
+  border-radius: 7px;
+}
+.localbox {
+  grid-column: 1/-1;
+}
+.localbox .row {
+  margin-top: 10px;
+}
+@media (max-width: 1270px) {
+  .guide {
+    grid-template-columns: 1fr 1fr;
+  }
+  .paths button {
+    padding: 9px;
+  }
+  .mission {
+    padding: 15px;
+  }
+}
+@media (max-width: 1100px) {
+  .guide {
+    grid-template-columns: 1fr;
+  }
+  .paths button {
+    gap: 6px;
+  }
+}
+@media (max-width: 580px) {
+  .paths {
+    padding: 4px;
+    grid-template-columns: 1.2fr 1fr 1fr;
+  }
+  .paths small,
+  .paths button > svg:last-child {
+    display: none;
+  }
+  .paths button {
+    align-items: center;
+    font-size: 12px;
+    padding: 9px 4px;
+  }
+  .mission .row {
+    gap: 6px;
+  }
+  .mission small {
+    font-size: 10px;
+  }
+  .mission select {
+    max-width: calc(100% - 48px);
+  }
+}
+
+/* 两种比率分别绘制，避免将正确调用误解成答案达标 */
+.meter {
+  height: 4px;
+  background: #eef1f7;
+  border-radius: 3px;
+  margin-top: 6px;
+  max-width: 85px;
+}
+.meter i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: #426df3;
+}
+.meter.teal i {
+  background: #20b29e;
+}

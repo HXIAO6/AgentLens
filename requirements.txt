@@ -1,0 +1,19 @@
+# 后端运行依赖，首次启动前还需按 README 构建前端
+fastapi==0.168.4
+uvicorn==0.54.0
+SQLAlchemy==2.1.3
+alembic==1.20.1
+pydantic==2.13.5
+httpx==0.28.1
+openpyxl==3.1.5
+
+# 仅用于解析用户授权的 PDF
+pypdf==6.19.0
+
+# 目录文档抽取和标准输入输出 MCP 工具协议
+python-docx==1.2.0
+mcp==1.30.0
+jsonschema==4.26.0
+
+# 解析 DSH 在本地追加的压缩事件帧
+zstandard==0.25.0

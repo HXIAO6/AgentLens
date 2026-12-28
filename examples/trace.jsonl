@@ -1,0 +1,2 @@
+{"prompt":"核对统计结果","model":"本地样例","ms":80,"status":"完成","answer":"3","events":[{"name":"mean","input":"2,4","output":"3","ms":80}]}
+{"prompt":"重复请求样例","model":"本地样例","ms":340,"status":"失败","events":[{"name":"mean","input":"?","status":"invalid"},{"name":"mean","input":"?","status":"invalid"},{"name":"mean","input":"?","status":"invalid"}]}

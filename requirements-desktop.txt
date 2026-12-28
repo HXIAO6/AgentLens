@@ -1,0 +1,4 @@
+# 仅 Windows 桌面派发需要，基础评测和日志观测可不安装
+-r requirements.txt
+pywin32==312; platform_system == "Windows"
+pillow==12.3.0; platform_system == "Windows"

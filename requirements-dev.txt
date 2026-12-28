@@ -1,0 +1,9 @@
+# 仅用于运行测试和生成材料
+-r requirements.txt
+playwright==1.66.1
+pytest==8.4.2
+pillow==12.3.0
+
+
+# 仅用于校验打印材料
+pymupdf==1.28.2

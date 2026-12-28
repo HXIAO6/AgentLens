@@ -1,0 +1,31 @@
+# 隔离密钥、用户数据、依赖和测试缓存
+.env*
+.venv/
+.cache/
+data/
+**/node_modules/
+**/__pycache__/
+.pytest_cache/
+frontend/dist/
+*.log
+
+.ruff_cache/
+
+frontend/dist-next/
+
+# 本地工作记录、申报材料与实测数据不随源码发布
+/AGENTS.md
+/DEVELOPMENT.md
+/docs/
+/prototypes/
+/examples/live-check/
+/scripts/materials.py
+*.zip
+*.sqlite*
+*.db*
+*.pem
+*.key
+*.pfx
+*.pyc
+*.local
+.vscode/

@@ -1,0 +1,9 @@
+run,model,status,latency_ms
+1,Atlas,ok,120
+2,Atlas,ok,140
+3,Atlas,error,900
+4,Atlas,ok,160
+5,Birch,ok,210
+6,Birch,ok,180
+7,Birch,ok,190
+8,Birch,ok,220
