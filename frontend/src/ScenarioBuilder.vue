@@ -12,11 +12,39 @@ const emit = defineEmits<{
   saved: [name: string, ids: string[]];
   legacy: [];
 }>();
+// 相同协议的场景题直接追加，表格题生成独立扩展集，避免混用原有工具权限
+const props = defineProps<{ source?: string }>();
+const sourceRows = db.cases.filter((c) => c.suite === props.source);
+const append =
+  !!props.source &&
+  sourceRows.length > 0 &&
+  sourceRows.every((c) => c.scenario);
+const profile = ref("均衡"),
+  plan = ref<Row>({}),
+  stop = ref(false),
+  next = ref(0);
 const rules = ref("");
 const goal = ref(""),
   suite = ref(""),
-  count = ref(6),
+  count = ref(10),
   aspects = ref(slices.slice(0, 3).map((x) => x[0]));
+// 统一规则仅在整组一致时沿用，不让旧题的局部例外扩散到新题
+if (props.source) {
+  suite.value = append ? props.source : props.source.slice(0, 43) + " · 扩展";
+  goal.value =
+    "围绕「" +
+    props.source +
+    "」延续原题业务目标与交付方式，优先覆盖已有题目较少涉及的判断路径，避免改写旧题。";
+  aspects.value = slices.map((x) => x[0]);
+  const shared = new Set(
+    sourceRows.map((x) =>
+      x.prompt.startsWith("适用规则：")
+        ? x.prompt.split("\n任务：")[0].slice(5)
+        : "",
+    ),
+  );
+  if (shared.size === 1) rules.value = String(Array.from(shared)[0] || "");
+}
 const available = computed(() =>
   db.agents.filter((a) => a.provider !== "离线"),
 );
@@ -82,7 +110,7 @@ const invalid = computed(
     goal.value.trim().length < 5 ||
     !Number.isInteger(count.value) ||
     count.value < aspects.value.length ||
-    count.value > 30 ||
+    count.value > 200 ||
     !aspects.value.length,
 );
 const missing = computed(() => !selected.value.length || !db.judge.configured);
@@ -91,6 +119,37 @@ const name = computed(
   () =>
     suite.value.trim() ||
     goal.value.trim().slice(0, 18).replace(/\s+/g, " ") + " · 场景集",
+);
+// 计划预览请求只发给本机，不触发模型。忽略滞后的返回。
+let generation = 0;
+watch(
+  [profile, count, aspects],
+  async () => {
+    const turn = ++generation;
+    plan.value = {};
+    if (
+      !Number.isInteger(count.value) ||
+      count.value < aspects.value.length ||
+      count.value > 200 ||
+      !aspects.value.length
+    )
+      return;
+    try {
+      const data = await api("cases/plan", {
+        agent: "preview",
+        suite: "计划",
+        goal: "本地预览组卷情况",
+        profile: profile.value,
+        source: props.source || "",
+        aspects: aspects.value,
+        count: count.value,
+      });
+      if (turn === generation) plan.value = data;
+    } catch {
+      if (turn === generation) plan.value = {};
+    }
+  },
+  { immediate: true },
 );
 const overlap = computed(() =>
   selected.value.some((a) => a.model === writer.value?.model),
@@ -106,12 +165,16 @@ function example(x: (typeof examples)[number]) {
   )
     return;
   goal.value = x.goal;
-  suite.value =
-    x.title + " · " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
+  if (!append)
+    suite.value =
+      x.title +
+      " · " +
+      new Date().toLocaleTimeString("zh-CN", { hour12: false });
 }
 function revise() {
   if (confirm("清空草稿并修改要求？")) {
     draft.value = [];
+    next.value = 0;
     notice.value = "";
   }
 }
@@ -127,7 +190,7 @@ function leave(legacy = false) {
 }
 // 一次确认列出出题、答题与裁判各自接收的内容，避免自动流程暗中扩大调用范围
 function consent(run: boolean, generate: boolean) {
-  const n = generate ? count.value : kept.value.length;
+  const n = generate ? count.value - next.value : kept.value.length;
   const notes: string[] = [];
   if (generate)
     notes.push(
@@ -136,8 +199,11 @@ function consent(run: boolean, generate: boolean) {
         "（" +
         writer.value?.model +
         "），最多 " +
-        (2 * Math.ceil(n / 5) + Math.ceil(n / 3) + (db.resumeAudit ? 2 : 0)) +
-        " 次出题和审题请求（含重试）。业务规则会附到每道题。",
+        10 * Math.ceil(n / 10) +
+        " 次出题和审题请求（含重试）。业务规则会附到每道题。会发送已生成题目的短摘要。" +
+        (props.source
+          ? "扩充会发送最多 3 道原题的前 220 字及最多 10 道原题的前 65 字，不含答案。"
+          : ""),
     );
   if (run) {
     notes.push(
@@ -160,7 +226,11 @@ async function execute(run: boolean, generate: boolean) {
   if (busy.value || (generate && invalid.value) || (run && missing.value))
     return;
   error.value = "";
-  if (!savedIds.value.length && db.cases.some((x) => x.suite === name.value)) {
+  if (
+    !append &&
+    !savedIds.value.length &&
+    db.cases.some((x) => x.suite === name.value)
+  ) {
     error.value = "已有同名数据集，请修改名称再继续。";
     return;
   }
@@ -171,21 +241,62 @@ async function execute(run: boolean, generate: boolean) {
   );
   try {
     if (generate) {
-      phase.value = "正在出题、补齐和复核，请保持页面打开…";
-      const result = await api("cases/scenarios", {
-        agent: generator.value,
-        goal: goal.value,
-        rules: rules.value,
-        suite: name.value,
-        count: count.value,
-        aspects: aspects.value,
-      });
-      draft.value = result.cases.map((x: Row) => ({ ...x, keep: !x.issue }));
-      suite.value = name.value;
-      notice.value =
-        result.warning ||
-        "已通过格式检查与出题模型复核。请核对参考答案是否符合业务规则。";
-      if (!run || result.warning || draft.value.length !== count.value) return;
+      // 每个分段完成即显示草稿，中途暂停或请求失败不丢弃已经审核的分段
+      stop.value = false;
+      const warnings: string[] = [];
+      let rejected = 0;
+      while (next.value < count.value) {
+        const start = next.value;
+        const end = Math.min(start + 10, count.value);
+        phase.value =
+          "正在分批出题与审题 · " +
+          (start + 1) +
+          "–" +
+          end +
+          " / " +
+          count.value;
+        const result = await api("cases/scenarios", {
+          agent: generator.value,
+          goal: goal.value,
+          rules: rules.value,
+          suite: name.value,
+          count: count.value,
+          aspects: aspects.value,
+          profile: profile.value,
+          source: props.source || "",
+          chunk: true,
+          offset: start,
+          previous: draft.value.map(
+            (x) => x.prompt.split("\n任务：").pop() ?? x.prompt,
+          ),
+        });
+        draft.value.push(
+          ...result.cases.map((x: Row) => ({ ...x, keep: !x.issue })),
+        );
+        next.value = end;
+        suite.value = name.value;
+        rejected += result.duplicates || 0;
+        if (result.warning)
+          warnings.push(
+            "第 " + (start + 1) + "–" + end + " 题：" + result.warning,
+          );
+        notice.value =
+          warnings.join("；") ||
+          "已审题，累计排除 " +
+            rejected +
+            " 道相似题。请核对业务规则和参考答案。";
+        if (stop.value || result.cases.some((x: Row) => x.pendingAudit)) {
+          notice.value += " 已暂停，当前草稿已保留在页面。";
+          return;
+        }
+      }
+      if (
+        !run ||
+        warnings.length ||
+        draft.value.length !== count.value ||
+        kept.value.length !== count.value
+      )
+        return;
     }
     if (!kept.value.length) return;
     if (!savedIds.value.length) {
@@ -243,7 +354,7 @@ async function execute(run: boolean, generate: boolean) {
 <template>
   <section class="builder">
     <div class="between">
-      <h2>智能体出题</h2>
+      <h2>{{ source ? "智能扩充" : "智能体出题" }}</h2>
       <div class="row">
         <button class="link" :disabled="busy" @click="leave(true)">
           自由出题</button
@@ -251,6 +362,17 @@ async function execute(run: boolean, generate: boolean) {
       </div>
     </div>
     <article>
+      <div class="source-note" v-if="source">
+        <b>{{ source }} · 已有 {{ sourceRows.length }} 题</b
+        ><span
+          >{{
+            append
+              ? "保存时追加到原组，保留旧题和历史成绩。"
+              : "参考表格样本另建场景集，保留原表格。"
+          }}
+          本次对比仅使用新题。</span
+        >
+      </div>
       <h3><i>1</i>你想比较什么？</h3>
       <fieldset :disabled="busy || !!draft.length">
         <div class="row examples">
@@ -275,6 +397,7 @@ async function execute(run: boolean, generate: boolean) {
         <div class="fields">
           <label
             >数据集名称<input
+              :disabled="append"
               v-model.trim="suite"
               maxlength="50"
               placeholder="留空根据场景命名"
@@ -288,7 +411,8 @@ async function execute(run: boolean, generate: boolean) {
             </select></label
           >
           <label
-            >总题量<input type="number" min="1" max="30" v-model.number="count"
+            >{{ source ? "新增题量" : "总题量"
+            }}<input type="number" min="1" max="200" v-model.number="count"
           /></label>
         </div>
         <p v-if="!writer">
@@ -300,7 +424,35 @@ async function execute(run: boolean, generate: boolean) {
             去配置 →
           </button>
         </p>
-        <h4>选择测试重点 <small>按勾选顺序均分，至少每项一题</small></h4>
+        <!-- 档位和切片均在发起模型请求之前确定 -->
+        <div class="planner">
+          <div class="row">
+            <b>难度组合</b>
+            <button
+              v-for="(p, i) in ['入门', '均衡', '高难']"
+              :key="p"
+              type="button"
+              :aria-pressed="profile === p"
+              @click="profile = p"
+            >
+              {{ ["基础为主", "均衡覆盖", "挑战为主"][i] }}
+            </button>
+          </div>
+          <div class="row" v-if="plan.levels">
+            <small v-for="level in ['基础', '进阶', '挑战']" :key="level"
+              >{{ level }} {{ plan.levels[level] || 0 }} 题</small
+            >
+          </div>
+        </div>
+        <h4>
+          选择测试重点
+          <small
+            >{{
+              source ? "优先补齐原组薄弱场景" : "均分场景，自动分配解题角度"
+            }}
+            · 每批最多 10 题，自动审题</small
+          >
+        </h4>
         <div class="tiles">
           <ChoiceCard
             v-for="[a, desc] in slices"
@@ -310,7 +462,10 @@ async function execute(run: boolean, generate: boolean) {
             :detail="
               desc +
               (aspects.includes(a) && count > 0
-                ? ' · ' + allocation(aspects, count, aspects.indexOf(a)) + ' 题'
+                ? ' · ' +
+                  (plan.aspects?.[a] ??
+                    allocation(aspects, count, aspects.indexOf(a))) +
+                  ' 题'
                 : '')
             "
             :selected="aspects.includes(a)"
@@ -320,7 +475,7 @@ async function execute(run: boolean, generate: boolean) {
       </fieldset>
       <small v-if="invalid"
         >请输入至少 5 个字的要求，选择出题模型和测试重点，题量为
-        {{ Math.max(aspects.length, 1) }}–30 题。</small
+        {{ Math.max(aspects.length, 1) }}–200 题。</small
       >
     </article>
     <article>
@@ -383,6 +538,7 @@ async function execute(run: boolean, generate: boolean) {
         <label
           >数据集名称<input
             aria-label="修改草稿名称"
+            :disabled="append"
             v-model.trim="suite"
             maxlength="50"
         /></label>
@@ -397,7 +553,8 @@ async function execute(run: boolean, generate: boolean) {
               <b v-if="d.issue" class="danger">{{
                 d.pendingAudit ? "未审题" : "需核对"
               }}</b>
-              {{ i + 1 }} · {{ d.scenario.aspect }} · {{ d.scenario.focus }}　{{
+              {{ i + 1 }} · {{ d.scenario.aspect }} ·
+              {{ d.scenario.difficulty }} · {{ d.scenario.focus }}　{{
                 d.prompt.slice(0, 55)
               }}
               <ChevronRight />
@@ -409,7 +566,7 @@ async function execute(run: boolean, generate: boolean) {
                   : "修正后请手动勾选。"
               }}
             </p>
-            <label>题面<textarea v-model="d.prompt" maxlength="2000" /></label>
+            <label>题面<textarea v-model="d.prompt" maxlength="2010" /></label>
             <label
               >参考答案<textarea v-model="d.expected" maxlength="1000" />
             </label>
@@ -459,6 +616,19 @@ async function execute(run: boolean, generate: boolean) {
       </div>
       <div class="row">
         <button
+          v-if="busy && phase.startsWith('正在分批')"
+          :disabled="stop"
+          @click="stop = true"
+        >
+          {{ stop ? "本批完成后暂停" : "暂停出题" }}
+        </button>
+        <button
+          v-if="draft.length && next < count && !busy && !savedIds.length"
+          @click="execute(false, true)"
+        >
+          继续出题
+        </button>
+        <button
           v-if="!draft.length"
           @click="execute(false, true)"
           :disabled="busy || invalid || !db.scenarioBuilder"
@@ -491,6 +661,36 @@ async function execute(run: boolean, generate: boolean) {
   </section>
 </template>
 <style scoped>
+/* 让来源和题量计划紧邻编辑区，按钮选态在窄屏仍可辨认 */
+.planner,
+.source-note {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: linear-gradient(110deg, #edf3ff, #eefaf8);
+  margin: 14px 0;
+}
+.planner button {
+  background: transparent;
+  border-color: transparent;
+  color: #345176;
+}
+.planner button[aria-pressed="true"] {
+  background: #183658;
+  color: white;
+  box-shadow: 0 3px 7px #253d6d26;
+}
+.source-note {
+  color: white;
+  background: linear-gradient(110deg, #192c50, #165969);
+}
+.source-note span {
+  font-size: 13px;
+}
 /* 按任务拆分视觉层级，窄屏保留完整字段和确认区域 */
 .builder {
   display: grid;

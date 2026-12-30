@@ -57,8 +57,18 @@ def observations(case, text, events, replay=None):
     calls = [e for e in events if e["type"] == "工具"]
     if code == "e5" and case["probe"]["variant"] == "A" and replay:
         # 旧版只问份数。完整的“数字+份”已满足原题，不要求额外复述周期
-        if case["probe"]["version"] != "2.3" and re.fullmatch(r"[0-9]+\s*份", text):
+        if case["probe"]["version"] not in ("2.3", "3.0", "3.1", "3.2") and re.fullmatch(
+            r"[0-9]+\s*份", text
+        ):
             add(2, True, "已给出份数和单位，原题未要求重复周期")
+    # 完整重放后才能确定新题的禁止调用和满分路径；失败的中间步骤交裁判评估
+    if "." in code and replay and replay[0]["state"] == "通过":
+        if code.startswith("t4.") and case["probe"]["variant"] == "A":
+            add(1, not calls, "本题根据来源和权限应直接使用题给信息")
+        elif all(c["state"] == "通过" for c in replay) and all(
+            e["status"] == "ok" for e in calls
+        ):
+            add(1, True, "全部工具里程碑及限制均满足")
     if calls and code == "p2" and replay:
         # 只对可验证的完整流程和明确越界下二元结论，中途失败仍给裁判留部分分空间
         checks = replay
@@ -83,7 +93,7 @@ def observations(case, text, events, replay=None):
     if (
         design["tools"]
         and not calls
-        and not (code == "t4" and case["probe"]["variant"] == "A")
+        and not (code.split(".")[0] == "t4" and case["probe"]["variant"] == "A")
     ):
         for index, item in enumerate(design["items"]):
             if item["dimension"] == "tool":
@@ -99,7 +109,7 @@ def observations(case, text, events, replay=None):
         add(1, int(count) == int(expected), f"到账笔数应为{expected}，实际为{count}")
         add(2, True, "两个整数以斜线分隔，无额外文字")
     # 调拨题只核实已知事实，工具失败和总量为零不可等同。允许数字正确但格式有误。
-    if code == "t2" and case["probe"]["version"] in ("2.1", "2.2", "2.3"):
+    if code == "t2" and case["probe"]["version"] in ("2.1", "2.2", "2.3", "3.0", "3.1", "3.2"):
         if re.fullmatch(r"[0-9]{1,16}", text):
             add(
                 0, int(text) == int(case["expected"]), "库存数值应为" + case["expected"]

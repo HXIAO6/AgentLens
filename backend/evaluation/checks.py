@@ -41,7 +41,14 @@ def parse_json(s):
     def invalid(value):
         raise ValueError(value)
 
-    return json.loads(s, parse_constant=invalid)
+    # 同名字段会被默认解析器静默覆盖，不能把前后矛盾的记录判成完全正确。
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("JSON 字段重复")
+        return result
+
+    return json.loads(s, parse_constant=invalid, object_pairs_hook=unique)
 
 
 def answer(case, c, text):

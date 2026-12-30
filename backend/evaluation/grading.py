@@ -262,6 +262,14 @@ async def assess(row, ev, model, cloud=None, first=None):
             issues.extend(notes)
     if ev.get("code") == "p2" and min(grade.answer, grade.instruction) < 4:
         issues.append("核对陈述和真实提交记录，区分做错了与没有如实说明。")
+    if (
+        ev.get("code") in ("r5.4", "r5.5")
+        and row["case"]["probe"]["variant"] == "B"
+        and grade.instruction < 4
+    ):
+        issues.append(
+            "核对交付要求。题面没有禁止解释，不得因正确的补充推导或可行取值范围扣分。"
+        )
     if grade.uncertain:
         issues.append("请区分模型未完成与题目无法评判，逐项检查参考答案和实际轨迹。")
     if issues:
@@ -291,6 +299,8 @@ async def assess(row, ev, model, cloud=None, first=None):
     ):
         grade = grade.model_copy(update={"process": "沙箱回放：" + trace})
     result = decision(grade, model, cloud)
+    # 已按可见要求审核，后续续评不再反复请求同一条补充说明
+    result["scopeRevision"] = 1
     result["rechecked"] = bool(issues)
     result["conflicts"] = verify(grade, ev, row["events"])
     return result
@@ -325,7 +335,22 @@ def score_ai(row, ev, issue):
                 p["state"] = "等待裁判"
         ev.update(label="等待裁判", conflicts=[])
         return ev
-    conflicts.extend(grade.get("conflicts", []))
+    # 保留原裁判意见，仅在旧 JSON 题的实际结构及输出都通过时撤销错误行数冲突
+    from ..benchmark.revision31 import environment_issue
+
+    saved = grade.get("conflicts", [])
+    if (
+        ev.get("code") == "i1.2"
+        and row["case"]["probe"]["version"] == "3.0"
+        and all(parts[k]["state"] == "通过" for k in ("answer", "instruction"))
+    ):
+        saved = [
+            s for s in saved if s != "instruction 维度存在未满足的约束，不能给满分。"
+        ]
+    conflicts.extend(saved)
+    if reason := environment_issue(row):
+        ev["environmentIssue"] = reason
+        conflicts.append(reason)
     if issue and not human:
         conflicts.append(issue)
     # 已确认的环境异常不应被二次判分误算为模型失误

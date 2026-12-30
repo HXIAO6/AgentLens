@@ -1,69 +1,50 @@
-"""批次串行调度。单项失败保留证据，裁判故障不影响文件验收。"""
+"""同题观测：只接收用户自行发出的任务，不操作桌面，云端分析需单独确认。"""
 
 import asyncio
+import sqlite3
+import threading
 import time
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..analysis import clean
-from ..codex_run import binary
-from ..connections import credentials
 from ..models import now, uid
-from ..timeline import TaskError
-from . import TASK_TITLE, judge, tasks, windows
-from .executors import execute
+from ..observe.streams import zstd
+from .passive import Monitor
 
 
-class Selection(BaseModel):
+class Compare(BaseModel):
+    # 拒绝旧前端的派发参数，不能将其误当成用户同意监听。
+    model_config = ConfigDict(extra="forbid")
     name: str = Field(default="", max_length=60)
-    cases: list[str] = Field(min_length=1, max_length=8)
-    targets: list[str] = Field(min_length=1, max_length=6)
-    judge: str = ""
-    desktop: bool = False
+    goal: str = Field(min_length=1, max_length=4000)
+    targets: list[str] = Field(default_factory=list, max_length=3)
+    history: list[str] = Field(default_factory=list, max_length=6)
+    confirmed: bool = False
+    readonly: bool = False
+    offline: bool = False
 
 
 class Bench:
-    def __init__(self, hub, runner):
-        self.hub, self.runner, self.db = hub, runner, hub.store
+    def __init__(self, hub):
+        self.hub, self.db = hub, hub.store
         self.worker = None
         self.active = ""
+        self.lock = threading.RLock()
+        self.monitors = {}
 
     def options(self):
-        items = [
-            {
-                "id": "codex",
-                "name": "Codex",
-                "mode": "只读 CLI",
-                "enabled": bool(binary()),
-            }
+        # 仅列出有用户消息解析器的来源，不打开任意客户端的聊天文件。
+        return [
+            dict(
+                id=k,
+                name=s.name,
+                enabled=bool(s.detected and (not s.compressed or zstd)),
+            )
+            for k, s in self.hub.registry.sources.items()
+            if k in ("codex", "dsh", "workbuddy")
         ]
-        for key in windows.APPS:
-            src = self.hub.registry.sources.get(key)
-            items.append(
-                {
-                    "id": key,
-                    "name": src.name if src else key,
-                    "mode": "桌面派发",
-                    "enabled": bool(src and src.detected and windows.ready(key)),
-                }
-            )
-        for a in self.db.rows("agents"):
-            try:
-                if a["provider"] == "离线":
-                    continue
-                enabled = a["provider"] == "Ollama" or bool(credentials(a))
-            except HTTPException:
-                enabled = False
-            items.append(
-                {
-                    "id": a["id"],
-                    "name": a["name"],
-                    "mode": a["model"] + " · 平台读写",
-                    "enabled": enabled,
-                }
-            )
-        return items
 
     def save(self, b):
         self.db.put("bench", b)
@@ -71,178 +52,239 @@ class Bench:
     def finish(self, b, status):
         for j in b["jobs"]:
             if j["status"] in ("等待", "执行中", "盲评中"):
-                j["status"] = status
+                if j.get("id") in self.monitors:
+                    self.monitors[j["id"]].stop(j, status)
+                else:
+                    j["status"] = status
         b.update(status=status, ended=now())
         self.save(b)
+        self.active = ""
+        self.monitors.clear()
 
     def recover(self):
-        # 重启后不重新发送外部任务，避免重复计费或操作
+        # 重启必须由用户重新授权，不在后台续读其他会话。
         for b in self.db.rows("bench"):
             if b["status"] == "运行中":
                 self.finish(b, "中断")
 
+    def stop(self, key):
+        with self.lock:
+            if not self.active or self.active != key:
+                raise HTTPException(409, "本次观测已结束")
+            self.finish(self.db.get("bench", key), "已停止")
+
     async def close(self):
-        if self.worker and not self.worker.done():
+        if self.worker:
             self.worker.cancel()
             await asyncio.gather(self.worker, return_exceptions=True)
+        with self.lock:
+            if self.active:
+                self.stop(self.active)
 
-    async def run(self, b, agents):
-        try:
+    def tick(self):
+        with self.lock:
+            if not self.active:
+                return
+            b = self.db.get("bench", self.active)
+            before = [dict(j) for j in b["jobs"]]
+            if time.time() >= b["expires"]:
+                self.finish(b, "已到期")
+                return
             for j in b["jobs"]:
-                await self.one(b, j, agents.get(j["target"]))
-            self.finish(
-                b, "完成" if all(j["status"] == "完成" for j in b["jobs"]) else "有异常"
-            )
-        except asyncio.CancelledError:
-            self.finish(b, "已停止")
-        except Exception:
-            self.finish(b, "中断")
-            raise
-
-    async def one(self, b, j, agent):
-        start = time.monotonic()
-
-        def emit(name, detail="", kind="stage", error=""):
-            elapsed = round(time.monotonic() - start, 1)
-            j["steps"].append(
-                clean(
-                    {
-                        "name": name,
-                        "detail": detail,
-                        "kind": kind,
-                        "error": error,
-                        "at": elapsed,
-                    }
+                if j["status"] not in ("等待", "执行中"):
+                    continue
+                m = self.monitors[j["id"]]
+                try:
+                    m.tick(j)
+                    if j["status"] in ("等待", "执行中", "完成"):
+                        j.pop("error", None)
+                except (
+                    OSError,
+                    sqlite3.Error,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                    AttributeError,
+                ):
+                    j["error"] = "暂时读不到会话，正在重试"
+            if all(j["status"] not in ("等待", "执行中") for j in b["jobs"]):
+                self.finish(
+                    b,
+                    "完成"
+                    if all(j["status"] == "完成" for j in b["jobs"])
+                    else "有异常",
                 )
-            )
-            self.save(b)
+            elif before != b["jobs"]:
+                self.save(b)
 
-        j["status"] = "执行中"
-        task = b["tasks"][j["case"]]
-        folder = tasks.ROOT / b["id"] / j["id"]
-        j["folder"] = str(folder)
-        try:
-            tasks.prepare(folder, task)
-            emit("准备独立工作区", "input.csv")
-            async with asyncio.timeout(210):
-                await execute(
-                    self.hub,
-                    self.runner,
-                    agent,
-                    folder,
-                    task["goal"] + tasks.FORMAT,
-                    j,
-                    emit,
-                )
-        except Exception as e:  # noqa: BLE001 - 第三方客户端异常要隔离到单项，不能中断整批
-            j["error"] = (
-                str(e)
-                if isinstance(e, TaskError)
-                else (
-                    "执行超时"
-                    if isinstance(e, TimeoutError)
-                    else "派发或执行失败，请检查客户端和模型连接 · " + type(e).__name__
-                )
-            )
-            emit("未正常结束", error=j["error"])
-        j["seconds"] = round(time.monotonic() - start, 1)
-        j.update(tasks.check(folder, task))
-        # 派发故障且无报告不参与平均分，避免把环境失败当成能力不足
-        if j.get("error") and not j["report"]:
-            j.update(score=None, checks=[])
-            emit("无可验收报告", "此项不计入平均分")
-        else:
-            emit("报告验收", str(j["score"]) + " / 100")
-        if b["judge"] and j["report"]:
-            j["status"] = "盲评中"
-            emit("独立盲评", b["judge"])
+    async def listen(self, key):
+        while key == self.active:
             try:
-                async with self.runner.local_slot:
-                    j["opinion"] = await judge.review(b["judge"], task, j["report"])
-                emit("盲评完成")
-            except Exception:  # noqa: BLE001 - 裁判是可选插件，错误不改变验收结果
-                j["judgeError"] = "裁判未返回有效评分，保留客观分"
-                emit("盲评不可用", error=j["judgeError"])
-        j["status"] = "异常" if j.get("error") else "完成"
-        self.save(b)
+                await asyncio.to_thread(self.tick)
+            except Exception:  # noqa: BLE001 - 解码器异常时停止本轮，不能无限监听。
+                with self.lock:
+                    if key == self.active:
+                        self.finish(self.db.get("bench", key), "中断")
+                return
+            await asyncio.sleep(1.5)
+
+    def create(self, body):
+        with self.lock:
+            if self.active:
+                raise HTTPException(409, "请先结束当前对比")
+            goal = body.goal.strip().replace("\r\n", "\n")
+            if not goal or clean(goal) != goal:
+                raise HTTPException(400, "请填写任务，并去掉密钥或密码")
+            if bool(body.targets) == bool(body.history):
+                raise HTTPException(400, "请选择自动观测或历史对比")
+            ids = body.targets or body.history
+            if len(set(ids)) != len(ids) or len(ids) < 2:
+                raise HTTPException(400, "请至少选择两个不同的对象")
+            key = uid()
+            name = clean(body.name.strip()) or goal.splitlines()[0][:45]
+            rules = (" 只读，不修改文件。" if body.readonly else "") + (
+                " 仅限本地，不访问外网。" if body.offline else ""
+            )
+            b = dict(
+                id=key,
+                passive=True,
+                name=name,
+                goal=goal,
+                created=now(),
+                jobs=[],
+                readonly=body.readonly,
+                offline=body.offline,
+                status="完成",
+                expires=time.time() + 3600,
+            )
+            if body.targets:
+                if not body.confirmed:
+                    raise HTTPException(400, "请确认仅检查所选客户端的新消息")
+                options = {o["id"]: o for o in self.options() if o["enabled"]}
+                if set(ids) - options.keys():
+                    raise HTTPException(400, "所选客户端未检测到，请先打开客户端")
+                b["prompt"] = f"【任务对比 {key}】\n{goal}" + rules
+                pending = {}
+                for k in ids:
+                    job = dict(
+                        id=uid(),
+                        name=options[k]["name"],
+                        title=name,
+                        target=k,
+                        status="等待",
+                    )
+                    try:
+                        pending[job["id"]] = Monitor(
+                            self.hub, self.hub.registry.sources[k], b["prompt"]
+                        )
+                    except (
+                        OSError,
+                        sqlite3.Error,
+                        ValueError,
+                        KeyError,
+                        TypeError,
+                        AttributeError,
+                    ) as exc:
+                        raise HTTPException(409, "客户端索引暂不可用，请重试") from exc
+                    b["jobs"].append(job)
+                b["status"] = "运行中"
+                self.save(b)
+                self.active, self.monitors = key, pending
+            else:
+                # 手选历史不重新扫描客户端，只关联已有观测编号。
+                for oid in ids:
+                    item = self.db.get("observation_index", oid)
+                    if not item or not item.get("ended"):
+                        raise HTTPException(409, "请仅选择已结束的观测")
+                    b["jobs"].append(
+                        dict(
+                            id=uid(),
+                            name=item.get("providerName", "智能体"),
+                            title=item.get("label", ""),
+                            target=oid,
+                            status="完成",
+                            observation=oid,
+                        )
+                    )
+                self.save(b)
+            return key
+
+    def detail(self, key):
+        b = self.db.get("bench", key)
+        if not b:
+            raise HTTPException(404, "找不到该对比")
+        if b.get("passive"):
+            for job in b["jobs"]:
+                oid = job.get("observation")
+                if not oid:
+                    continue
+                meta = self.db.get("observation_index", oid)
+                if not meta:
+                    job["error"] = "源观测已删除，无法计算指标"
+                    continue
+                if meta.get("paged"):
+                    pages = [
+                        self.db.get("observation_page", f"{oid}-{i}")
+                        for i in range((meta["count"] + 99) // 100)
+                    ]
+                    rows = [
+                        r
+                        for page in pages
+                        if page
+                        for r in page["events"]
+                        if r["id"] <= meta["count"]
+                    ]
+                else:
+                    rows = (self.db.get("observation", oid) or {}).get("events", [])
+                if len(rows) != meta["count"]:
+                    job["error"] = "事件记录不完整"
+                    continue
+                # 对比页复用观测台分析逻辑，文件差异正文只在原观测台按需查看。
+                job["events"] = [
+                    {k: v for k, v in e.items() if k != "diff"} for e in rows
+                ]
+        return b
 
     def routes(self):
         router = APIRouter(prefix="/api/bench")
 
         @router.get("")
-        async def index():
-            history = sorted(
-                self.db.rows("bench"), key=lambda b: b["created"], reverse=True
+        def index():
+            past = sorted(
+                (r for r in self.db.rows("observation_index") if r.get("ended")),
+                key=lambda r: -r["started"],
             )
-            return {
-                "targets": self.options(),
-                "judges": await judge.judges(),
-                "cases": [dict(id=k, **t) for k, t in tasks.TASKS.items()],
-                "format": tasks.FORMAT,
-                "history": [
-                    {k: b[k] for k in ["id", "created", "name", "status"]}
-                    for b in history
+            return dict(
+                passive=True,
+                active=self.active,
+                targets=self.options(),
+                history=[
+                    {
+                        k: r.get(k)
+                        for k in ("id", "label", "providerName", "started", "count")
+                    }
+                    for r in past
                 ],
-            }
+            )
 
         @router.get("/{key}")
-        async def get(key: str):
-            row = self.db.get("bench", key)
-            if not row:
-                raise HTTPException(404, "批次不存在")
-            return row
+        def get(key: str):
+            return self.detail(key)
 
         @router.post("")
-        async def start(s: Selection):
-            if s.judge and s.judge not in await judge.judges():
-                raise HTTPException(400, "请选择本机可用的 Qwen")
-            if self.worker and not self.worker.done():
-                raise HTTPException(409, "已有批次在运行")
-            available = {o["id"]: o for o in self.options() if o["enabled"]}
-            if (
-                any(len(set(v)) != len(v) for v in [s.targets, s.cases])
-                or set(s.cases) - tasks.TASKS.keys()
-                or set(s.targets) - available.keys()
-            ):
-                raise HTTPException(400, "任务或智能体重复、不可用，请刷新")
-            if set(s.targets) & windows.APPS.keys() and not s.desktop:
-                raise HTTPException(400, "请确认允许桌面派发")
-            agents = {key: self.db.get("agents", key) for key in s.targets}
-            created = now()
-            b = {
-                "id": uid(),
-                "name": clean(s.name.strip())
-                or TASK_TITLE + " · " + created[5:16].replace("T", " "),
-                "created": created,
-                "judge": s.judge,
-                "status": "运行中",
-                "tasks": {k: tasks.TASKS[k] for k in s.cases},
-                "format": tasks.FORMAT,
-                "jobs": [
-                    {
-                        "id": uid(),
-                        "case": k,
-                        "title": tasks.TASKS[k]["name"],
-                        "target": t,
-                        "name": available[t]["name"],
-                        "mode": available[t]["mode"],
-                        "steps": [],
-                        "status": "等待",
-                    }
-                    for k in s.cases
-                    for t in s.targets
-                ],
-            }
-            self.active = b["id"]
-            self.save(b)
-            self.worker = asyncio.create_task(self.run(b, agents))
-            return b["id"]
+        async def start(body: Compare):
+            key = await asyncio.to_thread(self.create, body)
+            if body.targets:
+                self.worker = asyncio.create_task(self.listen(key))
+            return key
 
         @router.post("/{key}/stop")
-        async def stop(key: str):
-            if self.active != key:
-                raise HTTPException(409, "该批次未在运行")
-            await self.close()
+        def stop(key: str):
+            self.stop(key)
             return True
 
+        # 仅在用户主动分析时调用云端，监听流程不依赖模型。
+        from .strategy import register
+
+        register(router, self)
         return router

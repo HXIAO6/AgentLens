@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 连接测试不保存密钥，切换地址时立即清空刚输入的凭据
 import { ref, watch, computed, onMounted } from "vue";
-import { api, type Row } from "./state";
+import { api, db, write, type Row } from "./state";
 import { localModels, scan } from "./local";
 const { f } = defineProps<{ f: Row }>();
 const defaults: Record<string, string> = {
@@ -35,6 +35,21 @@ async function switchModel() {
   if (f.provider === "Ollama") {
     await scan();
     f.model = localModels.value[0]?.name || "";
+  }
+}
+// 独立清除已保存的密钥，不必删除智能体和历史配置。
+async function clearKey() {
+  if (!confirm("清除该智能体在本机保存的密钥？")) return;
+  testing.value = true;
+  try {
+    await write("agents/" + f.id + "/clear", {}, "已清除专用密钥");
+    f.api_key = "";
+    f.ownKey = false;
+    f.configured = db.agents.find((a) => a.id === f.id)?.configured;
+  } catch (e) {
+    status.value = e instanceof Error ? e.message : "清除失败";
+  } finally {
+    testing.value = false;
   }
 }
 async function test() {
@@ -93,7 +108,7 @@ async function test() {
     /></label>
     <p>
       使用 Chat Completions
-      协议。密钥仅在服务内存中使用，重启后需重新填写。测试会向上述地址发送一条简短消息，可能产生费用。
+      协议。{{ db.persistentKeys ? "保存后由 Windows 加密保管，重启可用。更换服务或地址需重新填写。" : "密钥仅本次运行有效。" }}测试会向上述地址发送一条简短消息，可能产生费用。
     </p>
   </template>
   <template v-if="f.provider === 'Ollama'"
@@ -113,6 +128,8 @@ async function test() {
       :disabled="testing || !f.model || (cloud && !f.base_url)"
     >
       {{ testing ? "连接中…" : "测试连接" }}</button
-    ><small role="status">{{ status }}</small>
+    >
+    <button v-if="cloud && f.id && f.ownKey" type="button" class="link" :disabled="testing" @click="clearKey">清除密钥</button>
+    <small role="status">{{ status }}</small>
   </div>
 </template>

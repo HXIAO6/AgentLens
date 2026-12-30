@@ -20,6 +20,8 @@ const coverage = computed(() => {
     else if (c.mode !== "序列" && c.expected?.trim()) answer++;
     const policy = r.policy || "默认";
     if (
+      // 模拟工具与场景细则独立存放，不能只统计通用校验项
+      c.probe?.design?.tools.length ||
       c.mode === "序列" ||
       (policy === "默认" ? c.tool : policy !== "不限") ||
       r.limit ||
@@ -27,6 +29,8 @@ const coverage = computed(() => {
     )
       tool++;
     if (
+      c.scenario ||
+      c.probe?.design ||
       ["数字", "JSON"].includes(r.output) ||
       r.fields ||
       r.minimum ||

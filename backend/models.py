@@ -81,7 +81,8 @@ class Batch(Schema):
     weights: Weights = Field(default_factory=Weights)
     name: str = Field(default="", max_length=80)
     agents: list[str] = Field(min_length=1, max_length=3)
-    cases: list[Case] = Field(min_length=1, max_length=100)
+    # 深度卷允许 300 道，参评模型仍最多三个
+    cases: list[Case] = Field(min_length=1, max_length=300)
 
 
 class Event(Schema):

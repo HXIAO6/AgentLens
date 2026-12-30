@@ -6,9 +6,9 @@ import uuid
 from collections import deque
 from pathlib import Path
 
+from .connectors import default_registry
 from .correlation import correlate, link
 from .desktop import sessions
-from .connectors import default_registry
 from .files import changes, snapshot
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,23 +29,31 @@ class Hub:
         self.queue = deque(maxlen=600)
         self.dirty = {}
         self.peers = {}
+        # 轮转重读时，按请求和返回分别去重。一个任务结束后仍保留近期编号。
+        self.recent = {}
 
-    def start(self, sid, backfill=False, label=""):
+    def start(self, sid, backfill=False, label="", *, bound=None):
         with self.lock:
             if self.active:
                 raise ValueError("请先停止当前观测")
             # 每条观测拥有独立来源与游标，存储和关联逻辑无需知道日志格式
-            self.source, self.tail = self.registry.open(sid, self.root, backfill)
-            self.files = snapshot(self.root, {})
+            # 被动对比只接收匹配任务的一轮事件，不扫描用户工作区或默认项目。
+            self.events_only = bound is not None
+            self.source, self.tail = bound or self.registry.open(
+                sid, self.root, backfill
+            )
+            self.files = {} if self.events_only else snapshot(self.root, {})
             self.known = set(self.files)
             self.queue.clear()
+            self.recent.clear()
             self.active = dict(
                 id=uuid.uuid4().hex,
                 session=sid,
                 provider=self.source.key,
                 providerName=self.source.name,
                 label=label.strip() or self.root.name,
-                directory=str(self.root),
+                directory="" if self.events_only else str(self.root),
+                eventsOnly=self.events_only,
                 paged=True,
                 started=time.time(),
                 count=0,
@@ -57,9 +65,11 @@ class Hub:
             self.record(
                 dict(
                     kind="system",
-                    title="建立工作区基线",
+                    title="已关联对比任务" if self.events_only else "建立工作区基线",
                     ts=time.time(),
-                    note=f"已索引 {len(self.files)} 份源码文件，文件差异从此刻开始",
+                    note="只采集本轮工具与用量，不扫描目录"
+                    if self.events_only
+                    else f"已索引 {len(self.files)} 份源码文件，文件差异从此刻开始",
                 )
             )
             self.save()
@@ -69,7 +79,8 @@ class Hub:
         # 内存只保留关联窗口。每一百个事件分块持久化，跨页关联后更新前一块
         self.active["count"] += 1
         row["id"] = self.active["count"]
-        correlate(row, self.queue, self.root)
+        # 仅日志模式没有授权的目录，不能把平台根目录当作外部客户端边界。
+        correlate(row, self.queue, None if self.active.get("eventsOnly") else self.root)
         page = (row["id"] - 1) // 100
         self.dirty.setdefault(page, []).append(row)
         if len(self.dirty[page]) == 100:
@@ -111,12 +122,40 @@ class Hub:
             before = self.active["count"]
             rows = self.tail.read()
             for row in rows:
-                if row["kind"] == "usage":
+                if row["kind"] in ("tool", "result") and row.get("key"):
+                    identity = (row["kind"], row["key"], row["ts"])
+                    if identity in self.recent:
+                        continue
+                    self.recent[identity] = True
+                    if len(self.recent) > 4096:
+                        self.recent.pop(next(iter(self.recent)))
+                # 将单步数据累加，保留原增量供首步、跨任务和暂停后准确分时。
+                if row.get("increment"):
+                    step = row.pop("stepId", None)
+                    stamp = ("usage", step or row["ts"], row["ts"])
+                    if stamp in self.recent:
+                        continue
+                    self.recent[stamp] = True
+                    if len(self.recent) > 4096:
+                        self.recent.pop(next(iter(self.recent)))
+                    sums = self.active.setdefault(
+                        "usageSums", dict(total=0, input=0, output=0, cached=0)
+                    )
+                    for k in list(sums):
+                        if k not in row["increment"]:
+                            del sums[k]
+                        else:
+                            sums[k] += row["increment"][k]
+                    row.update(sums)
+                if row["kind"] == "usage" and "total" in row:
+                    if self.active["total"] == row["total"]:
+                        continue
                     self.active["total"] = row["total"]
-                else:
-                    self.record(row)
+                self.record(row)
             # 日志轻量轮询，文件扫描单独限频。写入事件到达时提前检查一次
-            if scan or any(row.get("fileMode") == "write" for row in rows):
+            if not getattr(self, "events_only", False) and (
+                scan or any(row.get("fileMode") == "write" for row in rows)
+            ):
                 latest = snapshot(self.root, self.files)
                 for change in changes(self.files, latest):
                     link(change, self.queue)
@@ -139,6 +178,8 @@ class Hub:
                 # 重新建立基线，不补采暂停期间的日志和文件
                 self.files = snapshot(self.root, {})
                 self.tail = self.source.open(self.tail.path, False)
+                # 恢复后是新的观测区间，允许客户端重用调用编号。
+                self.recent.clear()
                 self.state = "采集中"
                 title = "恢复采集，已跳过暂停期间的变化"
             elif op == "stop":
@@ -177,6 +218,8 @@ class Hub:
         for peer in list(self.peers.values()):
             peer.close()
         self.finished.set()
-        self.thread.join()
+        # 对比任务由统一监听器推进，没有独立采集线程。
+        if hasattr(self, "thread"):
+            self.thread.join()
         if self.active:
             self.control("stop")

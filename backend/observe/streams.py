@@ -13,10 +13,21 @@ MAGIC = b"\x28\xb5\x2f\xfd"
 
 
 class JsonStream:
-    def __init__(self, path, decode, compressed=False, recent=False, *, full=False):
+    def __init__(
+        self,
+        path,
+        decode,
+        compressed=False,
+        recent=False,
+        *,
+        full=False,
+        stop_on_rotation=False,
+    ):
         self.path, self.decode, self.compressed = path, decode, compressed
         if compressed and not zstd:
             raise ValueError("缺少 zstandard，暂不能读取压缩日志")
+        # 单轮任务绑定后，文件被替换时绝不能重头读取其他聊天。
+        self.stop_on_rotation = stop_on_rotation
         self.offset = 0
         self.pending = deque()
         self.identity = path.stat().st_ino
@@ -133,6 +144,8 @@ class JsonStream:
                 or stat.st_size < self.offset
                 or (self.signature and f.read(len(self.signature)) != self.signature)
             ):
+                if self.stop_on_rotation:
+                    raise InterruptedError("会话日志已轮转")
                 self.offset = 0
                 self.identity = stat.st_ino
                 self.align = False

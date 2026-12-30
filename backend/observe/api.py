@@ -1,13 +1,14 @@
 """页面只提交已发现的会话编号，不能用接口指定任意日志路径。"""
 
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
-from pathlib import Path
-from .hub import Hub
-from .catalog import usable
+
 from ..analysis import clean
+from .catalog import usable
+from .hub import Hub
 
 
 class Start(BaseModel):
@@ -48,7 +49,9 @@ def routes(hub):
         return {**item, "events": events}
 
     @api.get("/state")
-    def state(key: str = "", version: str = "", page: int = 1, part: int = 1):
+    def state(
+        key: str = "", version: str = "", page: int = 1, part: int = 1, after: int = -1
+    ):
         with hub.lock:
             pool = running()
             history = sorted(
@@ -73,7 +76,9 @@ def routes(hub):
             part = min(max(1, part), pages)
             page = min(max(1, page), max(1, (len(past) + 7) // 8))
             tag = f"{selected}-{item['count']}-{item['total']}-{part}" if item else ""
+            # 页面据此识别仍在内存中运行的旧服务，避免把单页数据当成全量结果。
             result = dict(
+                analysisVersion=1,
                 active=active,
                 current=current,
                 history=current + past[(page - 1) * 8 : page * 8],
@@ -86,7 +91,27 @@ def routes(hub):
                 version=tag,
             )
             if tag != version or not tag:
-                result["run"] = fetch(item, (part - 1) * 100) if item else None
+                # 新版按事件编号增量拉取，重叠上一块以接收迟到的文件关联。旧客户端继续分页。
+                if item and after >= 0 and item.get("paged"):
+                    start = max(0, min(after, item["count"]) - 100)
+                    stop = min(item["count"], start + 500)
+                    events = []
+                    for i in range(start // 100, (stop + 99) // 100):
+                        block = hub.store.get(
+                            "observation_page", selected + "-" + str(i)
+                        )
+                        if not block:
+                            raise HTTPException(409, "事件块缺失，请重新打开会话")
+                        events.extend(
+                            e for e in block["events"] if start < e["id"] <= stop
+                        )
+                    result["run"] = dict(item, events=events, offset=start)
+                    if stop < item["count"]:
+                        result["version"] = ""
+                elif item and after >= 0:
+                    result["run"] = hub.store.get("observation", selected)
+                else:
+                    result["run"] = fetch(item, (part - 1) * 100) if item else None
             return result
 
     @api.post("/start")
@@ -135,6 +160,9 @@ def routes(hub):
             )
             if not target:
                 raise HTTPException(409, "请先选择活动会话")
+            # 暂停后跳过日志会破坏单轮边界，统一由对比页管理。
+            if target.active.get("eventsOnly"):
+                raise HTTPException(409, "请在智能体行为评估中结束本次观测")
             identity = target.active["id"]
             try:
                 target.control(op)

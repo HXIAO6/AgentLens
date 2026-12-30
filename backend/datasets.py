@@ -83,10 +83,10 @@ async def generate(d, a, runner):
 
 
 def save_cases(store, cases):
-    if not 1 <= len(cases) <= 100 or any(
+    if not 1 <= len(cases) <= 300 or any(
         not c.prompt.strip() or not c.suite.strip() for c in cases
     ):
-        raise HTTPException(400, "一次保存 1 到 100 条，用例指令和测试集名称不能为空")
+        raise HTTPException(400, "一次保存 1 到 300 条，用例指令和测试集名称不能为空")
     # 连续创建也保留稳定的微秒顺序
     items = [
         dict(

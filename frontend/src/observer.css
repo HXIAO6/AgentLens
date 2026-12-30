@@ -399,3 +399,395 @@
 .ob-setup .row {
   flex-wrap: wrap;
 }
+/* 同一套导航供实时和历史复用，颜色只强调选中状态与需要关注的事件。 */
+.lens-nav,
+.lens-panel h3,
+.lens-flow summary,
+.lens-flow button,
+.lens-time,
+.lens-finding div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.lens-nav {
+  flex-wrap: wrap;
+  margin: 0 0 14px;
+  gap: 4px;
+}
+.lens-nav button {
+  background: transparent;
+  border: 0;
+  color: #516785;
+  font-weight: 600;
+  border-radius: 10px;
+  padding: 10px 16px;
+}
+.lens-nav button:hover {
+  background: #e7eefb;
+}
+.lens-nav button.active {
+  color: white;
+  background: #203b62;
+  box-shadow: 0 3px 8px #1330501a;
+}
+.lens-nav small {
+  margin-left: auto;
+}
+.lens-panel {
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  background: white;
+  padding: 22px;
+  min-width: 0;
+}
+.lens-panel h3 {
+  margin: 0 0 18px;
+  flex-wrap: wrap;
+}
+.lens-panel h3 svg {
+  color: #395fed;
+}
+.lens-panel small,
+.lens-nav small,
+.lens-panel p {
+  color: #596f8d;
+  font-weight: 400;
+  line-height: 1.7;
+}
+.lens-panel h4 {
+  margin: 24px 0 12px;
+}
+.lens-flow details {
+  position: relative;
+  margin: 0 0 22px 0;
+  border: 1px solid #d9e4f7;
+  border-radius: 12px;
+  background: #f7faff;
+}
+.lens-flow details:not(:last-child)::after {
+  content: "↓";
+  position: absolute;
+  left: 25px;
+  bottom: -23px;
+  color: #7491cc;
+  font-size: 18px;
+}
+.lens-flow summary {
+  padding: 12px 16px;
+  cursor: pointer;
+  font-weight: 600;
+  flex-wrap: wrap;
+}
+.lens-flow summary b,
+.lens-finding b {
+  background: #e2ecff;
+  color: #3157bd;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 13px;
+}
+.lens-flow summary svg {
+  margin-left: auto;
+}
+.lens-flow details[open] summary svg {
+  transform: rotate(90deg);
+}
+.lens-flow button,
+.lens-time {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--edge);
+  padding: 12px 16px;
+  justify-content: space-between;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.lens-flow button small {
+  flex: none;
+}
+.lens-flow strong,
+.lens-flow .bad {
+  color: #b34a22;
+}
+.lens-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+.lens-metrics div {
+  border-radius: 12px;
+  padding: 16px;
+  background: linear-gradient(115deg, #edf3ff, #f4fbfd);
+  color: #456082;
+}
+.lens-metrics b {
+  display: block;
+  margin-top: 6px;
+  font-size: 20px;
+  color: #183766;
+}
+.lens-finding {
+  padding: 16px 18px;
+  margin-top: 12px;
+  border-radius: 12px;
+  background: #fffbf3;
+  border: 1px solid #f7e2c9;
+}
+.lens-finding b {
+  background: #ffedcb;
+  color: #975010;
+}
+.lens-finding.high {
+  background: #fff7f7;
+  border-color: #f4d9dc;
+}
+.lens-finding.high b {
+  color: #b42945;
+  background: #ffe4e7;
+}
+.lens-finding.ok,
+.lens-empty {
+  background: #f3fbfa;
+  border-color: #cfece7;
+}
+.lens-finding.ok b {
+  background: #d4f4eb;
+  color: #087863;
+}
+.lens-finding p {
+  margin: 9px 0;
+}
+.lens-finding button {
+  font-size: 12px;
+  margin: 3px 6px 0 0;
+  padding: 6px 10px;
+}
+.lens-empty {
+  text-align: center;
+  padding: 48px 8px;
+  border-radius: 12px;
+  color: #107465;
+  font-weight: 600;
+}
+.lens-empty small {
+  display: block;
+  margin-top: 8px;
+}
+.lens-time {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) 2fr auto auto;
+}
+.lens-time i {
+  height: 7px;
+  border-radius: 10px;
+  background: #658ff5;
+}
+@media (max-width: 760px) {
+  .lens-nav button {
+    padding: 8px;
+    font-size: 13px;
+  }
+  .lens-metrics {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .lens-panel {
+    padding: 14px;
+  }
+  .lens-nav small {
+    width: 100%;
+  }
+  .lens-flow button {
+    flex-wrap: wrap;
+  }
+  .lens-time {
+    padding: 8px;
+    grid-template-columns: 1fr auto auto;
+  }
+  .lens-time i {
+    display: none;
+  }
+}
+
+.lens-nav small {
+  overflow-wrap: anywhere;
+}
+
+/* 概览、分析视图、时间线筛选采用不同层级，避免把三排入口看成同一组开关。 */
+.ob-section,
+.ob-tools b,
+.ob-filters,
+.ob-wait,
+.lens-nav button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.ob-section {
+  margin: 17px 0 9px;
+  font-weight: 650;
+  font-size: 14px;
+}
+.ob-section small,
+.ob-hint,
+.ob-wait small {
+  color: #617491;
+  font-weight: 400;
+  font-size: 12px;
+  line-height: 1.65;
+}
+.ob-stats {
+  margin: 0 0 17px;
+}
+.ob-stats button {
+  white-space: normal;
+  min-width: 0;
+  padding: 12px 15px;
+}
+.ob-stats span {
+  flex: none;
+}
+.ob-stats strong em {
+  font: normal 12px "Microsoft YaHei";
+  color: #667998;
+}
+.ob-stats strong {
+  margin: 2px 0;
+}
+.ob-stats button div > small:first-child {
+  font-size: 14px;
+  font-weight: 600;
+  color: #274369;
+}
+.lens-nav > b,
+.ob-tools b {
+  font-size: 13px;
+  color: #546984;
+  margin-right: 10px;
+}
+.lens-nav button {
+  padding: 10px 13px;
+}
+.ob-tools {
+  padding: 10px 16px 7px;
+}
+.ob-tools input {
+  max-width: 225px;
+  min-width: 105px;
+}
+.ob-filters {
+  flex-wrap: wrap;
+  padding: 0 14px 12px;
+  gap: 4px;
+  border-bottom: 1px solid var(--edge);
+}
+.ob-filters button {
+  color: #486080;
+  background: #f3f6fb;
+  font-size: 12px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+.ob-filters button.on,
+.ob-filters button:hover {
+  background: #eaf1ff;
+  color: #234fd2;
+  border-color: #c8d8ff;
+}
+.ob-wait {
+  flex-direction: column;
+  text-align: center;
+  margin: 34px auto;
+  max-width: 360px;
+  padding: 16px;
+  color: #24436b;
+}
+.ob-wait svg {
+  color: #168377;
+  background: #e5f8f5;
+  width: 44px;
+  height: 44px;
+  padding: 10px;
+  border-radius: 14px;
+}
+.ob-guide {
+  line-height: 1.75;
+  font-size: 13px;
+  color: #4b6283;
+}
+.ob-guide b {
+  display: block;
+  margin-top: 18px;
+  color: #163867;
+}
+.ob-summary {
+  margin: 18px 0;
+  padding: 15px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+}
+.ob-summary summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.ob-summary > div {
+  overflow: auto;
+  max-height: 310px;
+  margin: 12px 0;
+}
+.ob-summary table {
+  width: 100%;
+  min-width: 575px;
+  font-size: 13px;
+}
+.ob-summary th,
+.ob-summary td {
+  text-align: right;
+  padding: 8px;
+  white-space: nowrap;
+}
+.ob-summary th:first-child,
+.ob-summary td:first-child {
+  text-align: left;
+  max-width: 240px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ob-summary .bad {
+  font-weight: 650;
+  color: #b34118;
+}
+.ob-summary button {
+  font-size: 12px;
+  padding: 5px 8px;
+}
+@media (max-width: 1120px) {
+  .ob-stats button {
+    gap: 8px;
+    padding: 10px;
+  }
+  .ob-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  .ob-stats span,
+  .lens-nav button svg {
+    display: none;
+  }
+  .lens-nav button {
+    padding: 8px;
+    font-size: 12px;
+  }
+  .lens-nav > b {
+    width: 100%;
+  }
+  .ob-tools input {
+    flex-basis: 120px;
+  }
+  .ob-summary {
+    padding: 10px;
+  }
+}

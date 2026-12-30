@@ -68,7 +68,25 @@ def decode(obj):
                 "total_tokens"
             )
             if isinstance(total, int):
-                return dict(base, kind="usage", total=total)
+                # 保存客户端公开的累计读数，缓存命中已包含在输入中。
+                info = data["info"]
+                usage = info["total_token_usage"]
+                fields = {
+                    "input": usage.get("input_tokens"),
+                    "output": usage.get("output_tokens"),
+                    "cached": usage.get("cached_input_tokens"),
+                    "window": info.get("model_context_window"),
+                    "context": (info.get("last_token_usage") or {}).get("total_tokens"),
+                }
+                return dict(
+                    base,
+                    kind="usage",
+                    title="用量更新",
+                    total=total,
+                    **{k: v for k, v in fields.items() if type(v) is int and v >= 0},
+                )
+        if kind == "context_compacted":
+            return dict(base, kind="usage", title="上下文压缩", compact=True)
         return
     if obj.get("type") != "response_item":
         return

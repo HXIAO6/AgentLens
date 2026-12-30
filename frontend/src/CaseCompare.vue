@@ -79,7 +79,7 @@ async function load(mode = "read") {
       // 选择按题型时清除固定权重覆盖
       adaptive: mode === "adaptive",
       weights:
-        mode === "read" || mode === "adaptive"
+        mode === "read" || mode === "progress" || mode === "adaptive"
           ? undefined
           : { ...weights.value },
     };
@@ -91,7 +91,7 @@ async function load(mode = "read") {
     data.value = result;
     weights.value = { ...result.weights };
     preview.value = mode === "preview";
-    index.value = 0;
+    if (mode !== "progress") index.value = 0;
   } catch (e) {
     if (id === revision) problem.value = String(e);
   } finally {
@@ -104,7 +104,23 @@ watch(
     props.rows
       .map((r) => [r.id, r.status, r.manual, r.assessment].join("/"))
       .join(","),
-  () => {
+  (value, previous) => {
+    // 仅成绩变化时保留当前筛选、题号及选中模型
+    if (
+      previous &&
+      value
+        .split(",")
+        .map((x) => x.split("/")[0])
+        .join() ===
+        previous
+          .split(",")
+          .map((x) => x.split("/")[0])
+          .join() &&
+      data.value
+    ) {
+      if (!preview.value) load("progress");
+      return;
+    }
     who.value = -1;
     filter.value = "all";
     load();
@@ -264,9 +280,11 @@ function insight(m: Row) {
         :report="modelReport(rows[0]?.batch_name || '批次对比', data)"
       />
       <ReviewPanel
+        :key="rows[0].batch"
         :group="rows[0].batch"
         :models="data.models"
         :questions="questions"
+        @progress="!loading && !preview && load('progress')"
         @reload="reload"
         @locate="locate"
       />

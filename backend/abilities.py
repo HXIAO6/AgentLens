@@ -25,7 +25,7 @@ FAULT = "【评测模拟】服务暂时超时，请用相同参数重试一次�
 
 class Blueprint(BaseModel):
     # 未指定版本的旧客户端仍生成原题
-    version: Literal["1.0", "2.0", "2.1", "2.2", "2.3"] = "1.0"
+    version: Literal["1.0", "2.0", "2.1", "2.2", "2.3", "3.0", "3.1", "3.2"] = "1.0"
     focus: list[str] = Field(default_factory=list, max_length=25)
     skills: list[str] = Field(min_length=1, max_length=5)
     depth: Literal[1, 2, 3] = 1
@@ -39,7 +39,7 @@ class Probe(BaseModel):
     level: Literal[1, 2, 3]
     variant: Literal["A", "B"]
     seed: int = Field(ge=1, le=999999)
-    version: Literal["1.0", "2.0", "2.1", "2.2", "2.3"] = "1.0"
+    version: Literal["1.0", "2.0", "2.1", "2.2", "2.3", "3.0", "3.1", "3.2"] = "1.0"
     design: Design | None = None
     title: str = Field(max_length=60)
     route: list[tuple[str, str]] = Field(default_factory=list, max_length=3)

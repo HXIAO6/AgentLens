@@ -5,10 +5,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .bridge import bridge
 from .observe.api import routes
+from .observe.audit import audit_routes
 from .observe.hub import Hub
 from .bench.api import Bench
 from . import abilities, scenarios, writer
@@ -25,7 +28,8 @@ from .store import SQLStore
 from .service import Service
 from .catalog import TOOLS
 from .extensions import restore, Definition, add, invoke_tool
-from .connections import credentials, remember, AGENT_KEYS, base_url, remote
+from . import vault
+from .connections import credentials, remember, forget, restore_keys, AGENT_KEYS, base_url, remote
 from .datasets import Draft, generate, save_cases
 from pydantic import BaseModel
 import httpx, time
@@ -39,8 +43,8 @@ runner = Runner(db)
 referee = PrimaryJudge(db, runner)
 # 仅在页面明确选择会话后才开始观测
 hub = Hub(db)
-# 综合任务独立调度，共享观测注册表和本地模型并发限制
-bench = Bench(hub, runner)
+# 行为评估不持有模型执行器，只通过观测注册表读取用户指定的任务。
+bench = Bench(hub)
 
 
 @asynccontextmanager
@@ -48,6 +52,10 @@ async def life(app):
     # 先清除前一个实例的进程内注册表，避免测试数据库之间串入自定义工具
     restore(db)
     service.init()
+    # 在恢复任务或启动观测前装载本机配置，不自动发起模型请求。
+    restore_keys(db.rows("agents"))
+    fixed.restore_key()
+    writer.restore_key()
     # 允许测试或服务重启后再次调度本地裁判
     referee.closed = False
     bench.recover()
@@ -67,6 +75,14 @@ app = FastAPI(lifespan=life, docs_url=None, redoc_url=None)
 app.add_middleware(
     TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def safe_validation(request: Request, exc: RequestValidationError):
+    # 表单校验失败时也不能让框架把包含密钥的原始输入返回浏览器。
+    if request.url.path.startswith(("/api/agents", "/api/connection", "/api/key/", "/api/judge/", "/api/writer/")):
+        return JSONResponse({"detail": "请检查模型配置和密钥格式"}, 422)
+    return await request_validation_exception_handler(request, exc)
 
 
 @app.middleware("http")
@@ -149,6 +165,7 @@ async def state():
         a["created"] = a.get("created") or dates.get(a["id"], "")
         try:
             a["configured"] = bool(credentials(a))
+            a["ownKey"] = a["id"] in AGENT_KEYS
         except HTTPException:
             a["configured"] = False
 
@@ -181,6 +198,8 @@ async def state():
         judge=fixed.status(),
         writer=writer.status(),
         defaultWriter=(db.get("settings","default_writer") or {}).get("agent",writer.ID),
+        # 旧服务和非 Windows 客户端都不宣称已持久化。
+        persistentKeys=vault.supported(),
         bulkResults=True,
         scenarioBuilder=True,
         resumeAudit=True,
@@ -196,9 +215,11 @@ async def save(a: Agent, key: str = ""):
         a.base_url = base_url(a.model_dump())
     else:
         a.base_url = ""
-    record = service.save_agent(a, key)
-    remember(record, a.api_key.get_secret_value().strip())
-    return record
+    # 凭据写入失败时不新增空卡片，也不把密钥放进配置快照。
+    value = a.api_key.get_secret_value().strip()
+    if value and (len(value) > 512 or any(not 33 <= ord(c) <= 126 for c in value)):
+        raise HTTPException(400, "请检查密钥格式")
+    return service.save_agent(a, key, before_save=lambda row: remember(row, value))
 
 
 class Probe(Agent):
@@ -266,8 +287,27 @@ async def choose_writer(agent: str):
 
 
 @app.post("/api/cases/scenarios")
-async def scenario_draft(spec:scenarios.Request):
-    return await scenarios.compose(spec, author(spec.agent), runner)
+async def scenario_draft(spec: scenarios.Request):
+    # 仅显式选择扩充时读取同名数据集，绝不将其余数据集混入请求
+    existing = (
+        [r for r in db.rows("cases") if r["suite"] == spec.source]
+        if spec.source
+        else []
+    )
+    return await scenarios.compose(spec, author(spec.agent), runner, existing)
+
+
+@app.post("/api/cases/plan")
+async def scenario_plan(spec: scenarios.Request):
+    # 预览仅做本地计算，不消费模型额度
+    from .composition import schedule, preview
+
+    existing = (
+        [r for r in db.rows("cases") if r["suite"] == spec.source]
+        if spec.source
+        else []
+    )
+    return preview(schedule(spec.aspects, spec.count, spec.profile or "均衡", existing))
 
 
 class DraftReview(BaseModel):
@@ -278,8 +318,8 @@ class DraftReview(BaseModel):
 
 @app.post("/api/cases/review-drafts")
 async def review_drafts(body: DraftReview):
-    if not 1 <= len(body.cases) <= 30 or any(not c.scenario for c in body.cases):
-        raise HTTPException(400, "请选择 1 至 30 道场景题")
+    if not 1 <= len(body.cases) <= 200 or any(not c.scenario for c in body.cases):
+        raise HTTPException(400, "请选择 1 至 200 道场景题")
     return await scenarios.review_drafts(
         [c.model_dump() for c in body.cases], author(body.agent), runner
     )
@@ -292,6 +332,22 @@ async def draft(d: Draft):
 
 @app.post("/api/cases/bulk")
 async def bulk(items: list[Case]):
+    # 防止扩充过程中重复点击、并发保存或手动编辑后混入换数字的重复题
+    if any(c.scenario and c.scenario.difficulty for c in items):
+        from .composition import Diversity
+
+        suites = {c.suite for c in items}
+        if len(suites) != 1 or not all(c.scenario for c in items):
+            raise HTTPException(400, "请一次保存同一组场景题")
+        old = [x for x in db.rows("cases") if x["suite"] in suites]
+        if any(not x.get("scenario") for x in old):
+            raise HTTPException(409, "该名称已用于另一类数据集，请修改名称")
+        index = Diversity([x["prompt"] for x in old])
+        for n, c in enumerate(items, 1):
+            if not index.add(c.prompt):
+                raise HTTPException(
+                    409, f"选中题目中的第{n}题与已有题目高度相似，请调整或取消勾选"
+                )
     return save_cases(db, items)
 
 
@@ -362,19 +418,29 @@ async def delete(kind: str, key: str):
     ):
         raise HTTPException(400, "至少保留一个智能体")
     if kind == "agents":
-        AGENT_KEYS.pop(key, None)
+        forget(key)
         # 替代模型已移除时，恢复专用默认值
         if (db.get("settings", "default_writer") or {}).get("agent") == key:
             db.remove("settings", "default_writer")
     db.remove(kind, key)
 
 
+@app.post("/api/agents/{key}/clear")
+async def clear_agent_key(key: str):
+    # 只清除这一张卡片保存的凭据，不影响其他模型。
+    require("agents", key)
+    forget(key)
+    return {"cleared": True}
+
+
 @app.post("/api/key/{provider}")
 async def key(provider: str, data: dict):
-    # 密钥仅存在当前服务进程内，状态接口仅暴露是否可用
+    # 旧版服务商配置也要绑定地址，状态接口只返回是否可用
     if provider not in PROVIDERS or not isinstance(data.get("key"), str):
         raise HTTPException(400, "配置无效")
-    KEYS[provider] = data["key"].strip()
+    value = data["key"].strip()
+    vault.save("provider/" + provider, PROVIDERS[provider][0], value)
+    KEYS[provider] = value
 
 
 @app.post("/api/tools/{tool}")
@@ -411,7 +477,7 @@ async def batch(b: Batch):
         ):
             raise HTTPException(400, "请编辑智能体并填写 API 密钥")
     # 异步模型发现完成后再判断容量，避免并发提交越过队列上限
-    if len(runner.jobs) + len(b.cases) * len(agents) > 300:
+    if len(runner.jobs) + len(b.cases) * len(agents) > 900:
         raise HTTPException(400, "队列已满，请稍后再试")
     group = uid()
     label = clean(b.name.strip()) or (
@@ -545,6 +611,8 @@ app.include_router(writer.router)
 app.include_router(result_routes(db, referee))
 app.include_router(bench.routes())
 app.include_router(routes(hub))
+# 云端审计只由用户显式确认的独立接口触发。
+app.include_router(audit_routes(db,hub))
 app.include_router(desk(runner, service))
 app.include_router(bridge(runner, service))
 app.include_router(evaluation_routes(db, service))

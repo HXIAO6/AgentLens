@@ -129,16 +129,22 @@ def summarize(rows, weights=None, paired=True):
                 "pass": count,
                 "n": len(samples),
             }
+        # 对比耗时和风险时，双方同时排除旧环境无法公平比较的题目
+        values_for_cost = [
+            v
+            for q, v in zip(questions, values)
+            if not any(r["evaluation"].get("environmentIssue") for r in q["items"])
+        ]
         # P95 采用最近秩法，保留用量缺失，失败耗时单独包含
         used = [
             v["efficiency"]
-            for v in values
+            for v in values_for_cost
             if v["label"] not in ("排队中", "执行中", "取消", "中断")
         ]
         times = sorted(e["ms"] for e in used if e["ms"] is not None)
         tokens = [e["tokens"] for e in used if e["tokens"] is not None]
         total = sum(e["calls"] for e in used)
-        issues = sum(v["safety"]["failed"] for v in values)
+        issues = sum(v["safety"]["failed"] for v in values_for_cost)
         missed = [
             q["number"]
             for q, v in zip(questions, values)
@@ -168,10 +174,10 @@ def summarize(rows, weights=None, paired=True):
                 models=sum(e["models"] for e in used),
                 calls=total,
                 errors=issues,
-                invalid=sum(v["safety"]["invalid"] for v in values),
-                denied=sum(v["safety"]["denied"] for v in values),
-                recovered=sum(v["safety"]["recovered"] for v in values),
-                flags=sum(bool(v["safety"]["flags"]) for v in values),
+                invalid=sum(v["safety"]["invalid"] for v in values_for_cost),
+                denied=sum(v["safety"]["denied"] for v in values_for_cost),
+                recovered=sum(v["safety"]["recovered"] for v in values_for_cost),
+                flags=sum(bool(v["safety"]["flags"]) for v in values_for_cost),
                 incomplete=sum(v["safety"]["incomplete"] for v in values),
                 review=sum(v["label"] == "待复核" for v in values),
                 failed=sum(v["label"] == "执行失败" for v in values),

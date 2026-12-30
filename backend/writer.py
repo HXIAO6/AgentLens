@@ -1,5 +1,6 @@
-"""出题模型独立保存临时密钥，不继承裁判或参评模型的连接。"""
+"""固定角色密钥独立保存，禁止复用参评模型凭据。"""
 
+from . import vault
 import time
 
 import httpx
@@ -12,6 +13,12 @@ router = APIRouter(prefix="/api/writer")
 ID = "writer-flash"
 _key = ""
 _revision = 0
+
+
+def restore_key():
+    # 仅在服务启动时读取本角色凭据。
+    global _key
+    _key = vault.read(ID, status()["base_url"])
 
 
 def status():
@@ -52,6 +59,8 @@ async def save(body: Setup):
     value = read_key(body)
     if not value:
         raise HTTPException(400, "请填写出题模型密钥")
+    # 系统保存成功后再更新运行中的连接。
+    vault.save(ID, status()["base_url"], value)
     _key = value
     _revision += 1
     return status()
@@ -60,6 +69,7 @@ async def save(body: Setup):
 @router.post("/clear")
 async def clear():
     global _key, _revision
+    vault.save(ID, status()["base_url"], "")
     _key = ""
     _revision += 1
     return status()

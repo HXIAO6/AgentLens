@@ -76,7 +76,7 @@ async function eraseSelected(rows: Row[]) {
         total +
         " 条记录？\n" +
         names +
-        "\n将删除对应的评分、运行记录和轨迹，保留源数据集及工作区文件。无法撤销。",
+        "\n将删除对应的评分、运行记录和轨迹，保留源数据集、独立观测会话及工作区文件。无法撤销。",
     )
   )
     return;
@@ -131,8 +131,9 @@ async function changeResult(c: Row, restore = false) {
   if (!restore) {
     if (!db.permanentDelete)
       return say("请先重启后台，当前版本不支持永久删除批次。");
-    const detail =
-      c.kind === 14
+    const detail = c.passive
+      ? "仅删除本次对比，源记录可在历史会话中单独删除。"
+      : c.kind === 14
         ? "将删除该批次的任务结果和轨迹，保留工作区文件。"
         : "将删除该批次的运行记录、轨迹和评分，保留原始数据集。";
     if (
@@ -167,39 +168,47 @@ async function changeResult(c: Row, restore = false) {
     pending.value = false;
   }
 }
-async function repeat(c: Row) {
+async function repeat(c: Row, repair = false) {
   if (pending.value) return;
   pending.value = true;
   try {
-    const task = c.kind === 14;
-    const spec = await api("results/" + c.id + "/repeat");
-    const desktop =
-      task &&
-      spec.targets.some((t: string) => ["dsh", "workbuddy"].includes(t));
+    // 外部智能体只允许被动观测。
+    if (c.kind === 14) return;
+    // 修订重测只取有问题的题，确认实际题量，防止旧服务忽略选项后提交全卷
+    const spec = await api(
+      "results/" + c.id + "/repeat" + (repair ? "?repair=true" : ""),
+    );
+    if (
+      repair &&
+      (spec.cases.length !== c.repairCount ||
+        spec.cases.some((q: Row) => !["3.1", "3.2"].includes(q.probe?.version)))
+    )
+      throw Error("修订题目已变化，请刷新批次");
     if (
       !confirm(
-        "按当前模型配置重新执行「" +
+        (repair
+          ? "仅重测 " + spec.cases.length + " 道受影响题，使用新版题库。"
+          : "") +
+          "按当前模型配置重新执行「" +
           c.name +
-          "」，可能产生费用，结果另存为新批次。" +
-          (desktop ? "将切换桌面窗口并派发任务，请勿操作键鼠。" : ""),
+          "」，可能产生费用，结果另存为新批次。",
       )
     )
       return;
     // 重新执行模型批次也需要确认固定裁判，外部智能体走独立验收
     if (
-      !task &&
       !approveJudge(
         db.agents.filter((a) => spec.agents.includes(a.id)).map((a) => a.model),
       )
     )
       return;
-    const id = await api(task ? "bench" : "batch", {
+    const id = await api("batch", {
       ...spec,
-      name: c.name.slice(0, 52) + " · 重测",
-      ...(task ? { desktop } : { judge_id: db.judge.id }),
+      name: c.name.slice(0, 52) + (repair ? " · 修订题重测" : " · 重测"),
+      judge_id: db.judge.id,
     });
     await refresh();
-    open((task ? "task-" : "") + id);
+    open(id);
   } catch (e) {
     say(String(e));
   } finally {
@@ -353,7 +362,15 @@ function best(c: Row) {
               ><b>{{
                 c.pending
                   ? "已结束 " + (c.count - c.pending) + " / " + c.count
-                  : "可共同判定 " + c.common + " / " + c.questions + " 题"
+                  : c.judge?.active
+                    ? "已保存 " + c.judge.done + " / " + c.judge.total + " 条"
+                    : "可共同判定 " + c.common + " / " + c.questions + " 题"
+              }}</b></template
+            >
+            <template v-else-if="c.passive"
+              ><small>已关联 {{ c.observed }} / {{ c.count }} 份轨迹</small
+              ><b>{{
+                c.status === "完成" ? "可查看行为对比" : c.status
               }}</b></template
             >
             <template v-else
@@ -394,7 +411,7 @@ function best(c: Row) {
             </button>
           </div>
         </div>
-        <details v-if="!compact && !removed">
+        <details v-if="!compact && !removed && !c.passive">
           <summary>展开成绩与批次操作</summary>
           <div class="between">
             <div class="row">
@@ -404,9 +421,18 @@ function best(c: Row) {
             <div class="row">
               <button
                 :disabled="!!c.pending || c.judge?.active || pending"
+                v-if="c.kind !== 14"
                 @click="repeat(c)"
               >
                 重新评测
+              </button>
+              <button
+                v-if="c.repairCount"
+                class="primary"
+                :disabled="!!c.pending || c.judge?.active || pending"
+                @click="repeat(c, true)"
+              >
+                只重测受影响的 {{ c.repairCount }} 题
               </button>
             </div>
           </div>

@@ -22,8 +22,11 @@ class Store(Protocol):
     # 所有读取都返回独立快照，防止修改对象时污染历史版本
     def get(self, kind: str, key: str) -> dict | None: ...
     def put(self, kind: str, item: dict) -> None: ...
+    def update_existing(self, kind: str, item: dict) -> bool: ...
     def rows(self, kind: str) -> list[dict]: ...
     def remove(self, kind: str, key: str) -> None: ...
+    # 整批复评发布必须在同一事务内完成
+    def publish_reviews(self, rows: list[dict]) -> None: ...
     def remove_suite(self, suite: str, keys: set[str]) -> bool: ...
     def remove_cases(self, groups: dict[str, set[str]], scope: str) -> bool: ...
     def erase_results(self, groups: dict[str, set[str]]) -> None: ...
@@ -60,6 +63,14 @@ class SQLStore:
                 db.scalars(select(self.table.c.body).where(self.table.c.kind == kind))
             )
 
+    def update_existing(self, kind, item):
+        # 云端请求完成时用户可能已删除记录。仅更新仍存在的行，不重新插入。
+        with self.engine.begin() as db:
+            result = db.execute(
+                update(self.table).where(self.where(kind, item["id"])).values(body=item)
+            )
+            return result.rowcount == 1
+
     def put(self, kind, item):
         # 单进程调度写入，数据库事务保证整条更新生效
         key = item["id"]
@@ -70,6 +81,18 @@ class SQLStore:
                 )
             else:
                 db.execute(insert(self.table).values(kind=kind, key=key, body=item))
+
+    def publish_reviews(self, rows):
+        # 只更新已有记录，任何一条在发布前被删除则回滚整组
+        with self.engine.begin() as db:
+            for row in rows:
+                result = db.execute(
+                    update(self.table)
+                    .where(self.where("runs", row["id"]))
+                    .values(body=row)
+                )
+                if result.rowcount != 1:
+                    raise RuntimeError("评测记录已变化")
 
     def remove_suite(self, suite: str, keys: set[str]) -> bool:
         return self.remove_cases({suite: keys}, "groups")

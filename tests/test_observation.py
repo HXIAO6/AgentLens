@@ -94,7 +94,20 @@ def test_attribution():
     assert "alert" in h[-1]
     change = {"path": "backend/main.py", "ts": 5}
     link(change, h)
-    assert change["key"] == "3"
+    # 明确的只读指令不能作为写入来源，即使路径与时间相同。
+    assert "key" not in change
+    correlate(
+        {
+            "kind": "tool",
+            "title": "exec",
+            "key": "write",
+            "ts": 4,
+            "raw": "Set-Content backend/main.py demo",
+        },
+        h,
+    )
+    link(change, h)
+    assert change["key"] == "write"
     other = {"path": "backend/main.py", "ts": 100}
     link(other, h)
     assert other["relation"] == "来源未知" and "key" not in other

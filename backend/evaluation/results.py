@@ -8,7 +8,10 @@ from pydantic import BaseModel, Field, StrictBool
 from ..analysis import clean
 from ..models import now
 from .adjudication import cloud_target
-from .primary import candidate, needs_grade
+from .primary import candidate, needs_grade, scope_issue
+from .checkpoints import pending as has_checkpoint
+from .fixed import MODEL
+from ..benchmark.revision31 import environment_issue
 from .engine import evaluate
 from .rubric import automatic
 from .summary import align, average, summarize
@@ -77,6 +80,10 @@ def card(rows, names, states):
         "count": len(rows),
         "questions": len(group),
         "common": len(common),
+        "repairCount": sum(
+            any(item["evaluation"].get("environmentIssue") for item in q["items"])
+            for q in group
+        ),
         "scores": scores,
         "pending": pending,
         "review": reviews,
@@ -101,6 +108,25 @@ def card(rows, names, states):
 
 def task_card(b):
     jobs = b["jobs"]
+    # 行为评估展示观测覆盖度，不把运行结束或耗时当成验收分。
+    if b.get("passive"):
+        return dict(
+            id="task-" + b["id"],
+            kind=14,
+            passive=True,
+            name=b["name"],
+            created=b["created"],
+            models=[j["name"] for j in jobs],
+            count=len(jobs),
+            questions=1,
+            common=0,
+            scores=[],
+            pending=sum(j["status"] in ("等待", "执行中") for j in jobs),
+            review=0,
+            observed=sum(bool(j.get("observation")) for j in jobs),
+            failed=sum(bool(j.get("error")) for j in jobs),
+            status=b["status"],
+        )
     by = defaultdict(dict)
     for j in jobs:
         by[j["target"]][j["case"]] = j
@@ -225,6 +251,18 @@ def routes(store, referee):
         await erase_many(BatchRemoval(confirm=confirm, items={key: count}))
         return True
 
+    @router.post("/{key}/pause")
+    async def pause(key: str):
+        # 只取消该批在途任务，已经提交的判分不回滚
+        import asyncio
+
+        job = referee.jobs.get(key)
+        if job:
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+            referee.states[key]["active"] = False
+        return True
+
     @router.get("/{key}/review")
     async def progress(key: str):
         rows = rows_for(store, key)
@@ -239,6 +277,13 @@ def routes(store, referee):
             **referee.states.get(key, {}),
             # 前端显示的可补评数量与实际调度范围保持一致
             "available": sum(needs_grade(r) for r in rows),
+            "pausable": True,
+            "saved": sum(bool(r.get("aiGrade")) for r in rows),
+            "scopeReview": sum(scope_issue(r) for r in rows),
+            "blocked": sorted(
+                {r.get("position", 0) for r in rows if environment_issue(r)}
+            ),
+            "staged": sum(1 for r in rows if has_checkpoint(r, MODEL) and candidate(r)),
             "autoReview": True,
             "repeatable": sum(candidate(r) for r in rows),
         }
@@ -252,6 +297,10 @@ def routes(store, referee):
         if not cloud:
             raise HTTPException(400, "请确认使用固定裁判模型复评")
         # 历史批次也走完整的答案、过程和指令评审
+        if key in referee.jobs:
+            raise HTTPException(409, "本批次正在判分，请勿重复提交")
+        if not force and any(has_checkpoint(r, MODEL) for r in rows):
+            raise HTTPException(409, "当前有未发布的整批复评，请先继续整批复评")
         referee.start(key, cloud, force)
         return True
 
@@ -280,26 +329,40 @@ def routes(store, referee):
         return evaluate(row)
 
     @router.get("/{key}/repeat")
-    def repeat(key: str):
+    def repeat(key: str, repair: bool = False):
         # 只返回重跑参数，创建新批次仍经过原有接口的权限和容量检查
         if key.startswith("task-"):
-            b = store.get("bench", key[5:])
-            if not b:
-                raise HTTPException(404, "批次不存在")
-            return {
-                "cases": list(b["tasks"]),
-                "targets": list(dict.fromkeys(j["target"] for j in b["jobs"])),
-                "judge": b["judge"],
-            }
+            raise HTTPException(409, "行为评估仅观测，请新建任务对比")
         rows = rows_for(store, key)
         common = align(rows)
         if not common or sum(map(len, common)) != len(rows):
             raise HTTPException(409, "批次题目不完整，请重新选题")
+        cases = [g[0]["case"] for g in common]
+        if repair:
+            # 任一模型受旧环境影响，所有模型都在同一新版场景中重新作答
+            from ..benchmark.catalog import LATEST, build
+
+            cases = []
+            for pair in common:
+                if not any(environment_issue(r) for r in pair):
+                    continue
+                p = pair[0]["case"]["probe"]
+                cases.append(
+                    build(
+                        p["design"]["code"],
+                        p["seed"],
+                        p["variant"] == "B",
+                        f"题库修订 v{LATEST}",
+                        LATEST,
+                    ).model_dump()
+                )
+            if not cases:
+                raise HTTPException(409, "没有需要修复的旧题")
         return {
             "scoring": "adaptive" if automatic(rows[0]) else "fixed",
             "custom_dataset": rows[0].get("custom_dataset", False),
             "agents": [r["agent"]["id"] for r in common[0]],
-            "cases": [g[0]["case"] for g in common],
+            "cases": cases,
             "weights": rows[0].get("weights") or {},
         }
 

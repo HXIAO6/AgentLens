@@ -12,6 +12,8 @@ export const db = reactive<{
   // 专用出题连接不进入参评列表，默认选择仅持久化编号
   writer?: Row;
   defaultWriter?: string;
+  // 仅在后端确认使用 Windows 凭据管理器时提示持久化。
+  persistentKeys?: boolean;
   bulkResults?: boolean;
   // 旧服务重启前提示用户，避免向旧端点提交新题型
   scenarioBuilder?: boolean;

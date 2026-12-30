@@ -1,5 +1,6 @@
-"""固定裁判独立于智能体库，密钥仅在服务进程内保存，不复用参评者凭据。"""
+"""固定角色密钥独立保存，禁止复用参评模型凭据。"""
 
+from .. import vault
 import time
 import httpx
 from fastapi import APIRouter, HTTPException
@@ -17,6 +18,12 @@ _revision = 0
 class Setup(BaseModel):
     model_config = ConfigDict(extra="forbid")
     api_key: SecretStr = SecretStr("")
+
+
+def restore_key():
+    # 仅在服务启动时读取本角色凭据。
+    global _key
+    _key = vault.read(ID, URL)
 
 
 def status():
@@ -51,6 +58,8 @@ async def save(body: Setup):
     value = read_key(body)
     if not value:
         raise HTTPException(400, "请填写裁判密钥")
+    # 系统保存成功后再更新运行中的连接。
+    vault.save(ID, URL, value)
     _key = value
     _revision += 1
     return status()
@@ -59,6 +68,7 @@ async def save(body: Setup):
 @router.post("/clear")
 async def clear():
     global _key, _revision
+    vault.save(ID, URL, "")
     _key = ""
     _revision += 1
     return status()

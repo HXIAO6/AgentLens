@@ -188,8 +188,11 @@ class Runner:
                 error = str(exc)
             if isinstance(exc, LocalError):
                 error = str(exc)
-            if isinstance(exc, TimeoutError):
-                error = "任务超时"
+            # 不输出上游正文、请求地址或凭据，区分网络等待和整题超时
+            if isinstance(exc, httpx.TimeoutException):
+                error = "模型接口连接超时" if isinstance(exc,httpx.ConnectTimeout) else "等待模型接口响应超时"
+            elif isinstance(exc, TimeoutError):
+                error = f"单题超过 {a['timeout']} 秒，已停止"
             event("任务", "中止", "", error, "error")
         finally:
             r["ms"] = round((time.monotonic() - started) * 1000, 2)

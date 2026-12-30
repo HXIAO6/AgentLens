@@ -1,6 +1,7 @@
-"""密钥仅在当前进程使用。自定义地址不会继承其他服务或其他智能体的密钥。"""
+"""凭据按智能体和服务地址隔离。自定义地址不会继承其他服务或其他智能体的密钥。"""
 
 import os
+from . import vault
 from urllib.parse import urlsplit
 import httpx
 from fastapi import HTTPException
@@ -63,17 +64,44 @@ def credentials(a, provided=""):
     return ""
 
 
+def restore_keys(agents):
+    # 仅恢复当前数据库登记的智能体；接口和角色必须同时匹配。
+    AGENT_KEYS.clear()
+    KEYS.clear()
+    for provider, (url, _) in PROVIDERS.items():
+        if url:
+            KEYS[provider] = vault.read("provider/" + provider, url)
+    for agent in agents:
+        if agent["provider"] not in PROVIDERS:
+            continue
+        try:
+            url = base_url(agent)
+        except HTTPException:
+            continue
+        key = vault.read("agent/" + agent["id"], agent["provider"] + "|" + url)
+        if key:
+            AGENT_KEYS[agent["id"]] = (agent["provider"], url, key)
+
+
+def forget(agent_id):
+    # 清除系统凭据后再释放缓存，删除模型和手动清除共用同一入口。
+    vault.save("agent/" + agent_id, "", "")
+    AGENT_KEYS.pop(agent_id, None)
+
+
 def remember(a, key):
     if a["provider"] not in PROVIDERS:
-        AGENT_KEYS.pop(a["id"], None)
+        forget(a["id"])
         return
     if key:
-        AGENT_KEYS[a["id"]] = (a["provider"], base_url(a), key)
+        url = base_url(a)
+        vault.save("agent/" + a["id"], a["provider"] + "|" + url, key)
+        AGENT_KEYS[a["id"]] = (a["provider"], url, key)
     elif a["id"] in AGENT_KEYS and AGENT_KEYS[a["id"]][:2] != (
         a["provider"],
         base_url(a),
     ):
-        AGENT_KEYS.pop(a["id"], None)
+        forget(a["id"])
 
 
 async def remote(a, messages, definitions, key=None):
@@ -85,10 +113,8 @@ async def remote(a, messages, definitions, key=None):
     payload = {"model": a["model"], "messages": messages, "stream": False}
     if definitions:
         payload["tools"] = definitions
-    # 多题出题的首个响应可能较慢，读取超时与出题任务上限对齐，其他请求仍用原设置
-    timeout = (
-        httpx.Timeout(45, read=min(a.get("timeout", 90), 120)) if a.get("draft") else 45
-    )
+    # 连接仍限制为 45 秒，读取跟随单题上限。Runner 同时约束所有轮次的总耗时
+    timeout = httpx.Timeout(45, read=min(a.get("timeout", 45), 120))
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         r = await client.post(
             url + "/chat/completions",

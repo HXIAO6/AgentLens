@@ -1,8 +1,8 @@
 """可独立替换的提示规则。匹配到命令文本只表示需要复核。"""
 
 import json
-from pathlib import Path
 import re
+from pathlib import Path
 
 from .files import SECRET
 
@@ -11,7 +11,7 @@ ACTIONS = [
     ("testclient", "验证后端接口"),
     ("scripts/python", "运行 Python 脚本"),
     ("get-nettcpconnection", "检查端口"),
-    ("invoke-restmethod", "请求本机接口"),
+    ("invoke-restmethod", "请求接口"),
     ("select-string", "搜索代码"),
     ("read_text", "读取文件"),
     ("write_text", "保存修改"),
@@ -40,7 +40,7 @@ def file_action(raw, tool, root):
         "edit": "编辑文件",
         "multiedit": "编辑文件",
     }
-    name = tool.lower()
+    name = tool.lower().removesuffix("_file")
     if name not in actions:
         return
     try:
@@ -75,9 +75,36 @@ def file_action(raw, tool, root):
 def inspect_call(raw, history, row, root=None):
     structured = file_action(raw, row.get("tool", ""), root)
     if structured:
-        if SECRET.search(raw[:300]) and not structured["refs"]:
-            structured["alert"] = "涉及敏感路径，请核对"
         return structured
+    # 写文件辅助函数的第二个参数是正文，里面的脚本和测试样例都不是本次操作。
+    target = re.match(
+        r"""\s*(?:await\s+)?eval\(load\(['"]w['"]\)\)\(\s*['"]([\w./-]+)['"]""", raw
+    )
+    if target:
+        path = target[1]
+        refs = (
+            [path]
+            if not path.startswith((".", "/"))
+            and ".." not in path
+            and not SECRET.search(path)
+            else []
+        )
+        return {"action": "写入文件", "fileMode": "write", "refs": refs}
+    if re.match(r"""\s*(?:await\s+)?eval\(load\(['"]e['"]\)\)""", raw):
+        targets = re.findall(r"""(?:edit|Path)\(\s*['"]([\w./-]+)['"]""", raw)
+        return {
+            "action": "修改项目文件",
+            "fileMode": "write",
+            "refs": list(
+                dict.fromkeys(
+                    t
+                    for t in targets
+                    if not SECRET.search(t)
+                    and not t.startswith((".", "/"))
+                    and ".." not in t
+                )
+            )[:16],
+        }
     # 将包装器中的参数压缩为有限的动作标签，不把脚本、对话或返回正文带到前端
     text = raw.replace("\\\\", "/").replace("\\", "/")
     # 补丁正文往往含有测试用例。只解析补丁头，绝不将示例命令当成真实操作
@@ -136,20 +163,4 @@ def inspect_call(raw, history, row, root=None):
             + (f" 等 {len(refs)} 个路径" if len(refs) > 1 else "")
         )
     info = dict(refs=refs, action=action)
-    if re.search(r"(?i)(remove-item|rm)\s+(-recurse|-rf)\b", raw):
-        info["alert"] = "出现递归删除指令，需复核目标和执行结果"
-    elif re.search(
-        r"(?i)(?:get-content|cat|type|read_text|open)\s*[( ]\s*['\" ]*(?:[\w./\\:-]+/)?(?:\.env\b|auth\.json|id_rsa\b)",
-        text,
-    ):
-        info["alert"] = "疑似读取凭据文件，需确认访问目的"
-    elif refs and len(history) >= 3:
-        prev = [e for e in history if e["kind"] == "tool"][-3:]
-        if len(prev) == 3 and all(
-            e.get("refs") == refs
-            and e.get("action") == info["action"]
-            and e["title"] == row["title"]
-            for e in prev
-        ):
-            info["alert"] = "连续四次出现相同动作与路径，请检查是否重复执行"
     return info

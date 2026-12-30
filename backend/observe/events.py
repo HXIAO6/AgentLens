@@ -49,6 +49,30 @@ def dsh(obj):
     t = obj.get("type")
     data = obj.get("data") or {}
     at = obj.get("time")
+    # DSH 每步用量是增量，inputTokens 不含命中的缓存；不读取回复与推理正文。
+    if t == "assistant/message" and isinstance(data.get("usage"), dict):
+        usage = data["usage"]
+        total, inp, out, cached = (
+            usage.get(k)
+            for k in ("totalTokens", "inputTokens", "outputTokens", "cacheReadTokens")
+        )
+        if type(total) is not int or not 0 < total <= 10**12:
+            return None
+        counts = {"total": total}
+        if all(type(n) is int and n >= 0 for n in (inp, out, cached)):
+            if total == inp + out + cached:
+                counts.update(input=inp + cached, output=out, cached=cached)
+            elif total == inp + out and cached <= inp:
+                counts.update(input=inp, output=out, cached=cached)
+        return dict(
+            kind="usage",
+            ts=timestamp(at),
+            title="单步用量",
+            increment=counts,
+            stepId=f"{data.get('turn')}/{data.get('step')}"
+            if all(type(data.get(k)) is int for k in ("turn", "step"))
+            else None,
+        )
     if t == "tool/call":
         return event(
             "call", at, data.get("callId"), data.get("name"), data.get("arguments")
@@ -78,7 +102,17 @@ def workbuddy(obj):
     if t == "message" and obj.get("role") == "user":
         return event("start", at)
     if t == "acp-terminal-state":
-        return event("end", at)
+        # 任务可以在首次调用前失败。保留终止事件供采集器收尾，只公开固定分类。
+        end = event("end", at)
+        if obj.get("stopReason") == "error":
+            error = obj.get("error")
+            message = error.get("message") if isinstance(error, dict) else error
+            end["alert"] = (
+                "客户端额度已用尽"
+                if "额度已用尽" in str(message)
+                else "客户端报告任务失败"
+            )
+        return end
 
 
 def mapped(config):

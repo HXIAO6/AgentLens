@@ -30,6 +30,9 @@ import {
   say,
 } from "./state";
 import Observer from "./Observer.vue";
+import { useHealth, notice, openHealth } from "./runHealth";
+// 页面切换后依然监测所有采集中的会话。
+useHealth();
 import Dialog from "./Dialog.vue";
 import Bench from "./Bench.vue";
 import DatasetBuilder from "./DatasetBuilder.vue";
@@ -181,8 +184,9 @@ onUnmounted(() => clearInterval(timer));
           <button v-if="page === 3 || (page === 6 && !batch)" @click="go(14)">
             {{ pages[14][0] }}
           </button>
-          <button v-if="page === 11" @click="go(10)">
-            <Workflow />发起执行
+          <!-- 观测入口直达同题对比，不再引导用户派发任务。 -->
+          <button v-if="page === 11 || page === 12" @click="go(14)">
+            <Workflow />{{ pages[14][0] }}
           </button>
           <button v-if="page === 10" @click="go(11)">
             <ArrowLeft />{{ pages[11][0] }}
@@ -262,5 +266,38 @@ onUnmounted(() => clearInterval(timer));
     </div>
   </main>
   <Dialog v-if="modal" :key="modal" />
+  <!-- 不使用侧栏元素，防止窄屏导航收起时一并隐藏提醒。 -->
+  <div class="health-pop" role="alert" v-if="notice">
+    <strong>{{ notice.title }}</strong>
+    <p>{{ notice.why }}</p>
+    <button @click="openHealth(notice.id)">查看运行</button>
+    <button @click="notice = undefined">知道了</button>
+  </div>
   <div class="toast" v-if="toast">{{ toast }}</div>
 </template>
+
+<style scoped>
+/* 仅在出现新线索时显示，不遮挡导航。 */
+.health-pop {
+  position: fixed;
+  bottom: 20px;
+  right: 18px;
+  z-index: 40;
+  padding: 16px 20px;
+  border: 1px solid #e6d0af;
+  border-radius: 15px;
+  background: white;
+  box-shadow: 0 10px 32px #10274d21;
+  color: #794210;
+  max-width: min(360px, 90vw);
+  font-size: 14px;
+}
+.health-pop p {
+  margin: 9px 0;
+  color: #344966;
+}
+.health-pop button {
+  font-size: 13px;
+  margin-right: 6px;
+}
+</style>

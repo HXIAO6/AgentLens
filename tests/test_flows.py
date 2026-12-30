@@ -31,10 +31,11 @@ def client(tmp_path, monkeypatch):
         }
 
     # 使用独立的模拟裁判，未明确提交裁判编号时不自动判分
-    monkeypatch.setattr(main.fixed, "_key", "fixture")
     monkeypatch.setattr(primary, "judges", local_models)
     monkeypatch.setattr(primary, "assess", grade)
     with TestClient(main.app, headers={"x-agentlens": "1"}) as c:
+        # 服务启动会先恢复当前隔离的凭据，随后设置离线裁判。
+        monkeypatch.setattr(main.fixed, "_key", "fixture")
         yield c
     main.db.engine.dispose()
 
@@ -472,3 +473,29 @@ def test_writer_role(client,monkeypatch):
     other=client.post("/api/agents",json={"name":"替代出题","provider":"DeepSeek","model":"example"}).json()
     assert client.post("/api/writer/default",params={"agent":other["id"]}).is_success
     assert client.get("/api/state").json()["defaultWriter"]==other["id"]
+
+def test_key_restart_and_clear(client, isolated_vault):
+    # 只重建连接缓存，模拟应用退出后由凭据库恢复配置。
+    from backend import main, connections
+    from backend.evaluation import fixed
+    from backend import writer
+
+    data = dict(name="持久化测试", provider="DeepSeek", model="demo", api_key="agent-fixture")
+    saved = client.post("/api/agents", json=data).json()
+    for role in ("judge", "writer"):
+        assert client.post(f"/api/{role}/save", json={"api_key": role+"-fixture"}).is_success
+    connections.restore_keys([saved])
+    fixed.restore_key()
+    writer.restore_key()
+    assert connections.credentials(saved) == "agent-fixture"
+    assert fixed._key == "judge-fixture" and writer._key == "writer-fixture"
+    assert "-fixture" not in client.get("/api/state").text
+    # 无效输入也不能回显请求中的凭据。
+    bad = client.post("/api/agents", json={**data,"tools":["不存在"]})
+    assert bad.status_code == 422 and "agent-fixture" not in bad.text
+    assert client.post("/api/agents/"+saved["id"]+"/clear").is_success
+    for role in ("judge","writer"):
+        assert client.post(f"/api/{role}/clear").is_success
+    assert not isolated_vault
+    connections.restore_keys([saved])
+    assert not connections.credentials(saved)

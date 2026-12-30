@@ -77,6 +77,10 @@ class Scene:
     units: dict = field(default_factory=dict)
     # 预设故障不计作模型自身失误
     injected: int = 0
+    # 允许核对限定重试和动态分支的实际调用数
+    exact_calls: int = 0
+    # 对需要特定重试次数的步骤，分别核实参数和次数，避免拿别的调用凑数。
+    attempts: dict = field(default_factory=dict)
     changes: dict = field(default_factory=dict)
     # 成功写入才更新关联查询，场景之间不共享状态
     transitions: dict = field(default_factory=dict)
@@ -126,6 +130,9 @@ class Scene:
                 return "操作已提交，不能重复写入", "error"
             self.changes[write] = args.copy()
             self.current.update(self.transitions.get(key, {}))
+        # 同一条记录必须实际读到写入后的新值，不能用写前查询抵扣
+        if key in self.current:
+            self.seen.add("写后复查")
         if tag:
             self.seen.add(tag)
         return self.units.get(name, "") + self.current.get(key, value), "ok"
@@ -150,6 +157,24 @@ class Scene:
         for goal in self.required:
             checks.append(
                 check(goal, goal in self.seen, "核对实际调用、参数与模拟状态")
+            )
+        # 逐个场景限制重试，正确停机也可以作为完成标志
+        for key, count in self.attempts.items():
+            actual = self.calls.get(key, 0)
+            checks.append(
+                check(
+                    key[0] + " 调用次数",
+                    actual == count,
+                    f"应调用{count}次，实际{actual}次",
+                )
+            )
+        if self.exact_calls:
+            checks.append(
+                check(
+                    "实际调用次数",
+                    len(names) == self.exact_calls,
+                    f"应调用{self.exact_calls}次，实际{len(names)}次",
+                )
             )
         if self.limit:
             checks.append(

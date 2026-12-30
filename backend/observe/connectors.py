@@ -45,6 +45,8 @@ class Source:
     decoder: Callable
     detected: bool = True
     compressed: bool = False
+    # 被动任务匹配只需要日志位置，不必反复读取标题、项目和桌面配置。
+    log_paths: Callable | None = None
 
     def open(self, path, recent):
         if not self.decoder:
@@ -59,7 +61,12 @@ def codex_source(discover):
         return rows, {sid: item[0] for sid, item in paths.items()}
 
     return Source(
-        "codex", "Codex", scan, None, discover is not sessions or HOME.is_dir()
+        "codex",
+        "Codex",
+        scan,
+        None,
+        discover is not sessions or HOME.is_dir(),
+        log_paths=lambda: {sid: item[0] for sid, item in discover().items()},
     )
 
 
@@ -99,7 +106,15 @@ def from_logs(key, name, base, discover, decode, compressed=False):
             )
         return sorted(rows, key=lambda r: -r["mtime"]), paths
 
-    return Source(key, name, scan, decode, base.is_dir(), compressed)
+    def log_paths():
+        # 复用与会话选择相同的目录校验，不接受页面传入的文件路径。
+        return {
+            key + ":" + sid: path
+            for sid, _, _, _, path, _ in discover(base)
+            if path and valid(path, base)
+        }
+
+    return Source(key, name, scan, decode, base.is_dir(), compressed, log_paths)
 
 
 def dsh_logs(base):

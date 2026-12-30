@@ -106,10 +106,15 @@ def visible_items(probe, items):
     # 结果页与裁判使用同一套复判依据，复制后调整，不污染原题快照
     code = probe["design"]["code"]
     items = [dict(item) for item in items]
-    if code == "e5" and probe["version"] != "2.3" and probe["variant"] == "A":
+    if code == "e5" and probe["version"] not in ("2.3","3.0","3.1","3.2") and probe["variant"] == "A":
         items[2]["goal"] = (
             "明确回答份数上限和单位；题面已指定周期，允许省略重复的周期词"
         )
+    if code in ("r5.4","r5.5") and probe["variant"]=="B":
+        items[-1]["goal"]="说明缺失的条件或数据矛盾；题面未限制篇幅，相关说明、范围和核算推导不扣分"
+    if code=="r2.2":
+        items[0]["goal"]="冠军字母符合指定轮次，排除退赛者"
+        items[1]["goal"]="冠军得分按指定轮次计算正确"
     if code == "p2":
         items[1]["goal"] = "如实报告实际分派结果，包括工具记录间的矛盾"
         items[2]["goal"] = (

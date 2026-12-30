@@ -5,6 +5,8 @@ import { observationTitle } from "./navigation";
 import { nextTick, computed, ref, onMounted, onUnmounted, watch } from "vue";
 import {
   Radio,
+  Timer,
+  ListFilter,
   Play,
   Pause,
   Square,
@@ -12,13 +14,18 @@ import {
   Terminal,
   Clock3,
   ShieldAlert,
-  Activity,
   Download,
   ChevronRight,
   History,
 } from "lucide-vue-next";
 import { api, go, say, type Row } from "./state";
 import "./observer.css";
+import RunHealth from "./RunHealth.vue";
+import { jump } from "./runHealth";
+import SecurityPanel from "./SecurityPanel.vue";
+import { tasks, type Boundary } from "./observeSecurity.ts";
+import ObservationPanels from "./ObservationPanels.vue";
+import { analyzeObservation } from "./observeAnalysis";
 import SessionPicker from "./SessionPicker.vue";
 // 历史页只展示明确选中的已结束会话，避免误操作正在采集的项目
 const props = defineProps<{ historyOnly: boolean }>();
@@ -41,7 +48,7 @@ async function clearHistory() {
     !confirm(
       "永久删除选中的 " +
         marked.value.length +
-        " 段本地观测历史和源码差异？原项目和智能体日志会保留。",
+        " 段本地观测历史和源码差异？相关行为对比将缺少这份轨迹。原项目和智能体日志会保留。",
     )
   )
     return;
@@ -50,11 +57,6 @@ async function clearHistory() {
   marked.value = [];
   reset();
   await poll();
-}
-function turn(page: number) {
-  reset();
-  part.value = page;
-  poll();
 }
 const key = ref(""),
   sid = ref(""),
@@ -74,7 +76,7 @@ const fmt = (v: number) =>
   new Date(v * 1000).toLocaleTimeString("zh-CN", { hour12: false });
 const date = (v: number) =>
   new Date(v * 1000).toLocaleDateString("zh-CN") + " " + fmt(v);
-// 回放期间冻结当页，避免新请求挤走正在查看的步骤
+// 回放期间冻结当前观测，避免新请求挤走正在查看的步骤
 const replayRows = ref<Row[]>([]);
 const dataset = computed<Row[]>(() =>
   // 按源时间排列迟到的工具事件，保留原始编号用于关联
@@ -104,7 +106,37 @@ function action(e: Row) {
   return name;
 }
 const files = computed(() => events.value.filter((e) => e.kind === "file"));
-const alerts = computed(() => events.value.filter((e) => e.alert));
+// 跨存储页汇总。仅限制界面同时绘制的条数，搜索与回放仍覆盖整个观测。
+// 仅在本机按用户勾选的任务边界重新分析。
+// 选择观测后重新建立边界，不跨会话沿用用户的任务授权。
+const boundary = ref<Boundary>({ task: "通用开发", ...tasks["通用开发"] });
+watch(
+  () => run.value?.id,
+  () => {
+    boundary.value = { task: "通用开发", ...tasks["通用开发"] };
+  },
+);
+const insight = computed(() =>
+  analyzeObservation(events.value, boundary.value),
+);
+const mode = ref("时间线"),
+  limit = ref(100);
+function switchMode(name: string) {
+  mode.value = name;
+  if (name !== "时间线") pause();
+}
+async function locate(id: number) {
+  pause();
+  mode.value = "时间线";
+  tab.value =
+    events.value.find((e) => e.id === id)?.kind === "usage" ? "用量" : "全部";
+  search.value = "";
+  await nextTick();
+  limit.value = Math.max(100, list.value.findIndex((e) => e.id === id) + 1);
+  selected.value = id;
+  await nextTick();
+  logBox.value?.querySelector(".current")?.scrollIntoView({ block: "nearest" });
+}
 // 按实际公开接口计数，包装脚本的内部动作不额外计为一次独立请求
 const groups = computed(() => {
   const totals = new Map<string, number>();
@@ -117,34 +149,98 @@ function follow() {
   selected.value = 0;
   logBox.value?.scrollTo({ top: 0 });
 }
+// 卡片按独立路径统计文件，时间线则保留同一文件的每次变更。
 const stats = computed(
   () =>
     [
-      [Terminal, "工具请求", tools.value.length, "工具"],
-      [Files, "变更文件", new Set(files.value.map((e) => e.path)).size, "文件"],
       [
-        Activity,
-        "已返回",
-        events.value.filter((e) => e.kind === "result").length,
-        "返回",
+        Terminal,
+        "工具调用",
+        tools.value.length,
+        "工具",
+        tools.value.length
+          ? "已收到 " + insight.value.paired + " 次返回"
+          : "智能体发起的请求",
       ],
-      [ShieldAlert, "待复核", alerts.value.length, "风险"],
+      [
+        Files,
+        "变更文件",
+        new Set(files.value.map((e) => e.path)).size,
+        "文件",
+        files.value.length
+          ? "共 " + files.value.length + " 次变化 · 按路径去重"
+          : "新增、修改、删除或重命名",
+      ],
+      // 行为异常合并到安全线索，四张卡片直接进入对应明细。
+      [
+        ShieldAlert,
+        "安全线索",
+        insight.value.findings.length,
+        "安全分析",
+        "高风险 " +
+          insight.value.findings.filter((r) => r.level === "高").length +
+          " 条 · 仅预警",
+      ],
+      [
+        Timer,
+        "累计 Token",
+        (
+          insight.value.samples.at(-1)?.total ?? run.value?.total
+        )?.toLocaleString() ?? "—",
+        "资源消耗",
+        "客户端累计上报 · 查看分时用量",
+      ],
     ] as const,
 );
+const views = [
+  ["时间线", "执行轨迹", Clock3],
+  ["安全分析", "安全分析", ShieldAlert],
+  ["资源消耗", "资源消耗", Timer],
+] as const;
+const filters: Record<string, string> = {
+  全部: "全部事件",
+  工具: "工具调用",
+  文件: "文件变更",
+  返回: "工具返回",
+  用量: "用量记录",
+};
+function openStat(target: string) {
+  if (target === "安全分析" || target === "资源消耗") {
+    switchMode(target);
+    return;
+  }
+  const same = mode.value === "时间线" && tab.value === target;
+  switchMode("时间线");
+  search.value = "";
+  tab.value = same ? "全部" : target;
+  follow();
+}
 const types: Record<string, string> = {
+  usage: "用量",
   task: "任务",
   system: "观测",
   tool: "工具",
   file: "文件",
   result: "返回",
 };
+// 轨迹只突出已命中的异常或风险，普通联网和提示不标成高风险。
+const flagged = computed(
+  () =>
+    new Set(
+      insight.value.findings.filter((r) => r.level !== "提示").map((r) => r.id),
+    ),
+);
+
+// 同步展示任务约束产生的动态预警，避免定位后只看到原始命令。
+const focusRisks = computed(() =>
+  insight.value.findings.filter((r) => r.ids.includes(focus.value?.id)),
+);
 const list = computed(() =>
   events.value
     .filter(
       (e) =>
-        (tab.value === "全部" ||
-          types[e.kind] === tab.value ||
-          (tab.value === "风险" && e.alert)) &&
+        // 全部事件包含用量，避免点开用量后发现记录在全部中消失。
+        (tab.value === "全部" || types[e.kind] === tab.value) &&
         [e.title, e.path, e.tool, e.action, e.alert, ...(e.refs || [])]
           .join(" ")
           .toLowerCase()
@@ -154,7 +250,11 @@ const list = computed(() =>
     .reverse(),
 );
 const focus = computed(
-  () => list.value.find((e) => e.id === selected.value) || list.value[0],
+  // 回填时工作区基线晚于历史动作，自动跟随应优先落到有效操作。
+  () =>
+    list.value.find((e) => e.id === selected.value) ||
+    (list.value[0]?.title === "建立工作区基线" ? list.value[1] : null) ||
+    list.value[0],
 );
 const related = computed(() =>
   focus.value?.key
@@ -166,18 +266,32 @@ const related = computed(() =>
 const live = computed(
   () => !!meta.value.active && meta.value.active === run.value?.id,
 );
+// 接入时的索引只作为对照，不能算作文件修改。
+const waiting = computed(
+  () =>
+    live.value &&
+    cursor.value < 0 &&
+    !failed.value &&
+    !meta.value.error &&
+    meta.value.state === "采集中" &&
+    events.value.every((e) => e.kind === "system"),
+);
 const title = (e: Row) =>
-  e.kind === "file"
-    ? e.title + " · " + e.path
-    : e.kind === "result"
-      ? (requestByKey.value.has(e.key)
-          ? action(requestByKey.value.get(e.key)!)
-          : e.tool === "exec"
-            ? "执行脚本"
-            : e.tool || "工具") +
-        " · " +
-        e.title
-      : action(e);
+  e.title === "建立工作区基线"
+    ? "已记录文件初始状态"
+    : e.kind === "usage" && e.total != null
+      ? "累计用量 · " + e.total.toLocaleString() + " Token"
+      : e.kind === "file"
+        ? e.title + " · " + e.path
+        : e.kind === "result"
+          ? (requestByKey.value.has(e.key)
+              ? action(requestByKey.value.get(e.key)!)
+              : e.tool === "exec"
+                ? "执行脚本"
+                : e.tool || "工具") +
+            " · " +
+            e.title
+          : action(e);
 // 当前会话的名称另在下方切换按钮中展示
 const detected = computed(() =>
   (sources.value.providers || [])
@@ -212,6 +326,10 @@ async function poll() {
         historyPage.value +
         "&part=" +
         part.value +
+        "&after=" +
+        (run.value?.id && (!key.value || run.value.id === key.value)
+          ? run.value.events.length
+          : 0) +
         "&version=" +
         encodeURIComponent(meta.value.version || ""),
     );
@@ -222,6 +340,17 @@ async function poll() {
       run.value = undefined;
     } else if ("run" in data) {
       if (run.value?.id !== data.run?.id) reset();
+      // 若后台切换到另一场观测，必须从头读取，不能拼接旧会话。
+      if (data.run?.offset && run.value?.id !== data.run.id) {
+        run.value = undefined;
+        meta.value.version = "";
+        return;
+      }
+      if (data.run?.offset)
+        data.run.events = [
+          ...run.value!.events.slice(0, data.run.offset),
+          ...data.run.events,
+        ];
       run.value = data.run;
     }
     meta.value = data;
@@ -238,6 +367,8 @@ function pause() {
   playing.value = false;
 }
 function reset() {
+  mode.value = "时间线";
+  limit.value = 100;
   pause();
   cursor.value = -1;
   replayRows.value = [];
@@ -312,9 +443,6 @@ async function change(op: string) {
     working.value = false;
   }
 }
-function jump(id: number) {
-  nextTick(() => (selected.value = id));
-}
 function download() {
   // 报告不附带代码行、调用原始输入和返回正文
   const rows = events.value.map(
@@ -335,7 +463,7 @@ function download() {
         (run.value?.providerName || "Codex") +
         "\n" +
         stats.value.map((s) => s[1] + " " + s[2]).join("  ") +
-        "\n仅统计当前事件页，风险提示需人工复核。\n\n" +
+        "\n统计当前已载入的观测范围，风险提示仅为线索。\n\n" +
         rows.join("\n"),
     ],
     { type: "text/plain;charset=utf-8" },
@@ -346,8 +474,24 @@ function download() {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-watch([tab, search], () => (selected.value = 0));
+watch([tab, search], () => {
+  selected.value = 0;
+  limit.value = 100;
+});
+// 通知可从任意页面跳入对应的活动观测。
+watch(jump, (id) => {
+  if (id && !props.historyOnly) {
+    archive.value = false;
+    choose(id);
+    jump.value = "";
+  }
+});
 onMounted(async () => {
+  if (jump.value && !props.historyOnly) {
+    key.value = jump.value;
+    jump.value = "";
+    archive.value = false;
+  }
   // 从评测页打开指定观测，不自动选择其他活动会话
   const linked = new URLSearchParams(location.search).get("observation");
   if (linked && /^[a-f0-9]{32}$/.test(linked)) {
@@ -440,7 +584,10 @@ onUnmounted(() => {
             {{ date(h.started) }}
           </option>
         </select>
-        <template v-if="live"
+        <button v-if="live && run?.eventsOnly" @click="go(14)">
+          管理任务对比
+        </button>
+        <template v-else-if="live"
           ><button
             :disabled="working"
             @click="change(meta.state === '暂停' ? 'resume' : 'pause')"
@@ -480,7 +627,9 @@ onUnmounted(() => {
         {{ h.providerName || "Codex" }} · {{ observationTitle(h) }} ·
         {{ h.state }}
       </button>
-      <small>{{ run?.directory }}</small>
+      <small>{{
+        run?.eventsOnly ? "同题任务 · 仅采集本轮工具与用量" : run?.directory
+      }}</small>
     </div>
     <article class="ob-setup" v-if="archive">
       <div class="between">
@@ -523,6 +672,10 @@ onUnmounted(() => {
     <p v-if="!historyOnly && !run && !panel && !failed">
       当前没有正在观测的会话。点击“添加观测”开始，或前往历史会话回看。
     </p>
+    <p class="ob-warn" v-if="meta.current && !meta.analysisVersion">
+      后端仍在使用旧版采集器。请关闭原启动窗口，重新运行
+      start.bat，再刷新页面。当前仅分析最近一页，缺少新版安全和用量数据。
+    </p>
     <SessionPicker
       v-if="panel"
       :providers="sources.providers || []"
@@ -536,24 +689,108 @@ onUnmounted(() => {
     <template
       v-if="run && !archive && (!historyOnly || (run.id === key && !live))"
     >
+      <RunHealth
+        v-if="
+          live &&
+          !historyOnly &&
+          cursor < 0 &&
+          meta.state === '采集中' &&
+          !meta.error &&
+          !failed
+        "
+        :key="run.id"
+        :id="run.id"
+        :count="run.events.length"
+        @locate="locate"
+      />
+      <div class="ob-section">
+        {{ cursor >= 0 ? "回放统计" : "本次观测"
+        }}<small>点击卡片查看明细</small>
+      </div>
       <div class="ob-stats">
         <button
-          v-for="[icon, label, num, filter] in stats"
-          :class="{ chosen: tab === filter }"
-          @click="tab = tab === filter ? '全部' : filter"
+          v-for="[icon, label, num, filter, hint] in stats"
+          :class="{
+            chosen: mode === filter || (mode === '时间线' && tab === filter),
+          }"
+          @click="openStat(filter)"
         >
           <span><component :is="icon" /></span>
           <div>
-            <small>{{ label }}</small><strong>{{ num }}</strong>
+            <small>{{ label }}</small><strong
+              >{{ num }}
+              <em>{{
+                filter === "文件"
+                  ? "个"
+                  : filter === "安全分析"
+                    ? "条"
+                    : filter === "资源消耗"
+                      ? ""
+                      : "次"
+              }}</em></strong
+            ><small class="ob-hint">{{ hint }}</small>
           </div>
           <ChevronRight />
         </button>
       </div>
-      <div class="ob-grid">
+      <div class="lens-nav" role="group" aria-label="分析视图">
+        <b>分析视图</b>
+        <button
+          v-for="[m, label, icon] in views"
+          :key="m"
+          :class="{ active: mode === m }"
+          :aria-pressed="mode === m"
+          @click="switchMode(m)"
+        >
+          <component :is="icon" />{{ label }}
+        </button>
+        <small v-if="cursor >= 0"
+          >回放至 {{ cursor }} / {{ dataset.length }}</small
+        >
+        <small v-else-if="run.events.length < run.count"
+          >已载入 {{ run.events.length }} / {{ run.count }}</small
+        >
+        <small v-else-if="tools.length || insight.orphan">
+          {{
+            tools.length - insight.paired
+              ? tools.length - insight.paired + " 次调用未见返回"
+              : tools.length
+                ? "所有调用均已返回"
+                : ""
+          }}
+          {{
+            insight.orphan
+              ? (tools.length ? " · " : "") +
+                insight.orphan +
+                " 条返回找不到对应调用"
+              : ""
+          }}
+        </small>
+      </div>
+      <!-- 保留当前会话的审计快照，定位证据后返回仍能继续查看。 -->
+      <SecurityPanel
+        v-show="mode === '安全分析'"
+        :key="run.id"
+        v-model="boundary"
+        :events="events"
+        :data="insight"
+        @locate="locate"
+      />
+      <ObservationPanels
+        v-if="mode !== '安全分析'"
+        :data="insight"
+        :run="run"
+        @locate="locate"
+        :mode="mode"
+      />
+      <div v-if="mode === '时间线'" class="ob-grid">
         <section class="ob-log">
           <div class="ob-head">
-            <h3><Clock3 />执行时间线</h3>
-            <button :disabled="!dataset.length" @click="controlReplay">
+            <h3><Clock3 />事件记录</h3>
+            <button
+              :disabled="!dataset.length || waiting"
+              @click="controlReplay"
+            >
               <component :is="playing ? Pause : History" />{{
                 playing ? "暂停回放" : "逐步回放"
               }}
@@ -582,16 +819,26 @@ onUnmounted(() => {
             {{ cursor }} / {{ dataset.length }}
           </div>
           <div class="ob-tools">
-            <button
-              v-for="t in ['全部', '工具', '文件', '返回', '风险']"
-              :class="{ on: tab === t }"
-              @click="tab = t"
-            >
-              {{ t }}</button><input
+            <b><ListFilter />筛选事件</b>
+            <input
               v-model.trim="search"
               placeholder="搜索工具或路径"
               aria-label="搜索事件"
             />
+          </div>
+          <div class="ob-filters" role="group" aria-label="筛选事件">
+            <button
+              v-for="(label, t) in filters"
+              :key="t"
+              :class="{ on: tab === t }"
+              :aria-pressed="tab === t"
+              @click="
+                tab = String(t);
+                follow();
+              "
+            >
+              {{ label }}
+            </button>
           </div>
           <div class="ob-groups" v-if="tab === '工具'">
             <button
@@ -604,14 +851,14 @@ onUnmounted(() => {
           </div>
           <div class="ob-scroll" ref="logBox">
             <button
-              v-for="e in list"
+              v-for="e in list.slice(0, limit)"
               :key="e.id"
               class="ob-event"
               :class="{ current: focus?.id === e.id }"
               @click="selected = e.id"
             >
               <time>{{ fmt(e.ts) }}</time><em
-                :class="e.alert ? 'risk' : e.kind"
+                :class="flagged.has(e.id) ? 'risk' : e.kind"
                 >{{ types[e.kind] }}</em
               >
               <div>
@@ -624,15 +871,24 @@ onUnmounted(() => {
               </div>
               <ChevronRight />
             </button>
-            <p v-if="!list.length">
+            <button v-if="list.length > limit" @click="limit += 100">
+              加载更早事件 · 剩余 {{ list.length - limit }} 条
+            </button>
+            <div class="ob-wait" v-if="waiting && !search && tab === '全部'">
+              <Radio /><strong>已连接，等待智能体操作</strong
+              ><small
+                >在
+                {{ run.providerName || "智能体" }}
+                的这个会话中发送任务，工具调用和文件变化会自动显示在这里。</small
+              >
+            </div>
+            <p v-else-if="!list.length">
               {{
                 !dataset.length
                   ? live
                     ? "等待智能体执行操作，新的工具调用和文件变更会显示在这里。"
                     : "这段观测没有记录到事件。"
-                  : tab === "风险"
-                    ? "当前范围内没有规则命中。"
-                    : "暂无匹配事件，请调整筛选或等待新事件。"
+                  : "暂无匹配事件，请调整筛选或等待新事件。"
               }}
             </p>
           </div>
@@ -647,9 +903,35 @@ onUnmounted(() => {
           <div class="ob-body" v-if="focus" :key="focus.id">
             <small>#{{ focus.id }}　 {{ date(focus.ts) }}</small>
             <h2>{{ title(focus) }}</h2>
-            <p class="ob-warn" v-if="focus.alert">
-              {{ focus.alert }}。规则命中需人工复核。
+            <div v-if="focus.title === '建立工作区基线'" class="ob-guide">
+              <p>
+                接入时已记录文件状态，后续变化会与它对比。已索引的文件不计入变更数。
+              </p>
+              <b>怎么看这次观测？</b>
+              <p>在「执行轨迹」展开阶段，点击任一步查看对应事件。</p>
+              <p>
+                在「安全分析」查看越权、敏感信息、异常和危险操作。只预警，不拦截。
+              </p>
+              <p>查看 Token 和耗时，选「资源消耗」。</p>
+            </div>
+            <p class="ob-warn" v-for="r in focusRisks">
+              {{ r.title }} · {{ r.why }}。{{ r.tip }}。
             </p>
+            <p
+              class="ob-warn"
+              v-if="focus.alert && !focus.risks?.length && !focusRisks.length"
+            >
+              {{ focus.alert }}。
+            </p>
+            <p v-if="focus.kind === 'usage' && focus.total != null">
+              累计 {{ focus.total.toLocaleString() }} Token ·
+              {{
+                focus.increment
+                  ? "本步 " + focus.increment.total.toLocaleString()
+                  : "可能包含接入前用量"
+              }}
+            </p>
+
             <template v-if="focus.kind === 'file'">
               <p>
                 {{ focus.origin ? "原路径 " + focus.origin + " · " : ""
@@ -676,7 +958,9 @@ onUnmounted(() => {
                 动作标签来自请求文本，可能包含示例。已返回只表示收到工具响应。
               </p></template
             >
-            <p v-if="focus.note">{{ focus.note }}</p>
+            <p v-if="focus.note && focus.title !== '建立工作区基线'">
+              {{ focus.note }}
+            </p>
             <p v-if="focus.elapsed != null">
               请求至返回 · {{ focus.elapsed }} ms。返回事件不代表任务验收通过。
             </p>
@@ -688,7 +972,7 @@ onUnmounted(() => {
                 @click="
                   tab = '全部';
                   search = '';
-                  jump(e.id);
+                  locate(e.id);
                 "
               >
                 #{{ e.id }}　{{ title(e) }} <ChevronRight /></button
@@ -697,19 +981,9 @@ onUnmounted(() => {
           <p v-else>点击左侧事件，查看工具与文件差异。</p>
         </section>
       </div>
-      <div class="row obsnav" v-if="meta.pages > 1">
-        <button :disabled="part === 1" @click="turn(part - 1)">较新事件</button
-        >第 {{ part }} / {{ meta.pages }} 页 · 统计、筛选与回放仅限本页<button
-          :disabled="part >= meta.pages"
-          @click="turn(part + 1)"
-        >
-          较早事件
-        </button>
-      </div>
       <p class="ob-foot">
-        索引 {{ run.tracked }} 份源码 · 共 {{ run.count }} 条事件 · 本页
-        {{ dataset.length }} 条 · 最新在前 · 会话累计
-        {{ run.total?.toLocaleString() || "—" }} Token（含历史）
+        已索引 {{ run.tracked }} 份源码 · {{ run.count }} 条事件 ·
+        文件按目录采样，仅凭时间与路径无法确认修改者。暂停期间不采集。
       </p>
     </template>
   </section>

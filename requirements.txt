@@ -17,3 +17,6 @@ jsonschema==4.26.0
 
 # 解析 DSH 在本地追加的压缩事件帧
 zstandard==0.25.0
+
+# Windows 本机凭据管理器，其他平台仅使用内存
+pywin32==312; sys_platform == "win32"

@@ -38,6 +38,8 @@ const methods = [
 const mode = ref<"list" | "run" | "legacy" | (typeof methods)[number]["id"]>(
   "list",
 );
+// 扩充入口固定当前来源，返回列表后清除来源，防止下一次新建误追加
+const source = ref("");
 const preview = ref<Row[]>([]),
   checked = ref<string[]>([]),
   suite = ref(""),
@@ -182,6 +184,7 @@ function saved(name: string, ids: string[]) {
 }
 function back() {
   mode.value = "list";
+  source.value = "";
   preview.value = [];
   window.scrollTo(0, 0);
 }
@@ -196,6 +199,7 @@ function back() {
   />
   <!-- 场景构建保留确认式草稿和原来的自由出题入口 -->
   <ScenarioBuilder
+    :source="source"
     v-else-if="mode === 'agent'"
     @saved="saved"
     @close="back"
@@ -232,7 +236,7 @@ function back() {
         <button
           v-if="cases.length"
           class="primary"
-          :disabled="deleting || !chosen.length || chosen.length > 100 || mixed"
+          :disabled="deleting || !chosen.length || chosen.length > 300 || mixed"
           @click="mode = 'run'"
         >
           <Play />用选中题目评测
@@ -337,6 +341,17 @@ function back() {
               {{ name }} · {{ items.length }} 题
             </option>
           </select>
+          <button
+            v-if="!cases.some((c) => c.probe)"
+            class="expand-data"
+            :disabled="deleting"
+            @click="
+              source = suite;
+              mode = 'agent';
+            "
+          >
+            ＋ 智能扩充
+          </button>
           <select v-model="sort" aria-label="用例时间排序">
             <option value="new">最新创建优先</option>
             <option value="old">最早创建优先</option>
@@ -364,7 +379,7 @@ function back() {
           </div>
         </div>
         <p v-if="mixed">不同版本或类型的题目请分批评测。</p>
-        <p v-if="cases.length > 100">每批最多评测 100 题，请勾选部分题目。</p>
+        <p v-if="cases.length > 300">每批最多评测 300 题，请勾选部分题目。</p>
         <div class="scroll">
           <table>
             <thead>
@@ -443,6 +458,13 @@ function back() {
   ></template>
 </template>
 <style scoped>
+/* 扩充与删除分处工具栏两端，降低误操作概率 */
+.expand-data {
+  color: #244cce;
+  background: #edf3ff;
+  border: 1px solid #bdcefc;
+  font-weight: 600;
+}
 /* 构建方式优先，题目表格单独滚动，窄屏自动变为单列 */
 .methods {
   display: grid;

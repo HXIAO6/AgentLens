@@ -41,6 +41,8 @@ SUFFIX = {
     ".html",
     ".md",
     ".txt",
+    # 表格任务也需要观测文件，但仍排除 data 等敏感目录。
+    ".csv",
     ".toml",
     ".json",
     ".bat",
@@ -68,7 +70,8 @@ def allowed(p):
 def scrub(line):
     # 对疑似密钥所在行整体遮盖；源文件原文只在内存比较
     if SECRET.search(line) or re.search(
-        r"(?i)bearer |authorization|-----BEGIN |[a-zA-Z0-9_/-]{48,}", line
+        r"(?i)\b(?:sk-|gh[pousr]_)[a-zA-Z0-9_-]{16,}|bearer |authorization|-----BEGIN |[a-zA-Z0-9_/-]{48,}",
+        line,
     ):
         return "[敏感行已隐藏]"
     return clean(line[:300])
@@ -100,7 +103,12 @@ def snapshot(root, previous):
                 files[key] = old
                 continue
             content = None
-            if st.st_size <= 128000 and p.resolve().is_relative_to(root):
+            # 表格可能包含用户数据，只记文件元数据，不读取单元格或保存差异。
+            if (
+                p.suffix.lower() != ".csv"
+                and st.st_size <= 128000
+                and p.resolve().is_relative_to(root)
+            ):
                 try:
                     content = p.read_text("utf-8-sig").splitlines()
                 except UnicodeError:
@@ -137,6 +145,8 @@ def difference(key, src, a, b, deleted=False):
         path=key,
         origin=src if src != key else None,
     )
+    if key.lower().endswith(".csv"):
+        return dict(e, note="表格只记录元数据，不采集单元格内容")
     if a is None or b is None or len(a) + len(b) > 6000:
         return dict(e, note="文件较大或非 UTF-8，仅记录元数据")
     lines = list(difflib.unified_diff(a, b, n=2, lineterm=""))[2:]

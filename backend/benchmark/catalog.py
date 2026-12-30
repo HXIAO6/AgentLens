@@ -2,9 +2,12 @@
 
 from fastapi import HTTPException
 
-from . import actions, language, resilience
+from . import actions, language, resilience, edition
 from .design import Design, Item
 
+# 新卷采用最新协议，历史记录仍按原版本组卷及回放。
+LATEST = "3.2"
+EDITIONS = ("3.0", "3.1", LATEST)
 PAIRS = {p.code: p for p in language.BANK + actions.BANK + resilience.BANK}
 
 
@@ -12,12 +15,21 @@ def topics():
     # 前端以服务端声明的版本组卷，避免浏览器缓存导致协议不一致
     fields = ("code", "skill", "focus", "title", "level", "contrast", "source")
     return [
-        {"version": "2.3", **{k: getattr(p, k) for k in fields}} for p in PAIRS.values()
+        {"version": LATEST, **{k: getattr(p, k) for k in fields}}
+        for p in PAIRS.values()
     ]
 
 
 def task(pair, seed, b, version):
     # 同一编号的数据不变。旧题严格按原协议回放，修订只在新卷生效
+    if version in EDITIONS:
+        # 基础题继承 2.3 协议，只有新版额外修订参考答案。
+        t = task(pair, seed, b, "2.3")
+        if version == LATEST:
+            from .revision32 import refine
+
+            refine(t, pair.code, b)
+        return t
     t = pair.build(seed, b)
     if version in ("2.1", "2.2", "2.3"):
         if pair.code == "t2":
@@ -57,7 +69,32 @@ def task(pair, seed, b, version):
     return t
 
 
+def expanded(code, base, b, version):
+    # 预览和沙箱重放共用同一版本入口
+    from .revision31 import revise
+
+    result = edition.resolve(code, base, b)
+    if version in ("3.1", LATEST):
+        revise(result[3], code, b)
+    if version == LATEST:
+        from .revision32 import refine
+
+        refine(result[3], code, b)
+    return result
+
+
 def scene(probe):
+    # 重放时使用同一题号重建隔离场景
+    code = probe["design"]["code"]
+    if probe["version"] in EDITIONS:
+        base = PAIRS[code.split(".")[0]]
+        if "." in code:
+            return expanded(code, base, probe["variant"] == "B", probe["version"])[
+                3
+            ].scene
+        return task(
+            base, probe["seed"], probe["variant"] == "B", probe["version"]
+        ).scene
     return task(
         PAIRS[probe["design"]["code"]],
         probe["seed"],
@@ -71,15 +108,27 @@ def build(code, seed, b, suite, version="2.0"):
     from ..evaluation.schema import Criteria
     from ..models import Case
 
-    if code not in PAIRS:
+    key = code.split(".")[0] if version in EDITIONS else code
+    if key not in PAIRS:
         raise HTTPException(400, "未知题组")
-    p = PAIRS[code]
-    t = task(p, seed, b, version)
+    p = PAIRS[key]
+    title, contrast, level, source = p.title, p.contrast, p.level, p.source
+    if key != code:
+        title, contrast, level, t = expanded(code, p, b, version)
+        source = {
+            "i": "IFEval",
+            "r": "CheckList",
+            "p": "τ-bench · ToolSandbox",
+            "t": "ToolSandbox",
+            "e": "ToolSandbox",
+        }[key[0]]
+    else:
+        t = task(p, seed, b, version)
     d = Design(
         code=code,
         focus=p.focus,
-        contrast=p.contrast,
-        source=p.source,
+        contrast=contrast,
+        source=source,
         tools=t.scene.names if t.scene else [],
         items=[Item(dimension=k, points=n, goal=g) for k, n, g in t.marks],
     )
@@ -92,8 +141,8 @@ def build(code, seed, b, suite, version="2.0"):
         probe=Probe(
             version=version,
             skill=p.skill,
-            level=p.level,
-            title=p.title,
+            level=level,
+            title=title,
             seed=seed,
             variant="B" if b else "A",
             design=d,
@@ -103,13 +152,15 @@ def build(code, seed, b, suite, version="2.0"):
 
 def generate(spec):
     # 每项能力独立截取，避免勾选顺序改变同组生成内容
-    count = 5 if spec.focus else (1, 3, 5)[spec.depth - 1]
+    count = 5 if spec.focus or spec.version in EDITIONS else (1, 3, 5)[spec.depth - 1]
     choices = []
     for skill in spec.skills:
         codes = [p.code for p in PAIRS.values() if p.skill == skill]
         choices.extend(codes[:count])
     if set(spec.focus) - set(choices) or len(set(spec.focus)) != len(spec.focus):
         raise HTTPException(400, "细分能力与选择不一致")
+    if spec.version in EDITIONS:
+        return edition.select(spec, spec.focus or choices, build)
     return [
         build(
             code,

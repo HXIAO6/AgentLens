@@ -163,7 +163,7 @@ async function act(action: "test" | "save" | "clear") {
       <small role="status" :class="{ failed }">{{
         busy
           ? "处理中…"
-          : note || "密钥仅本次服务有效。测试会向官方接口发送一条短消息。"
+          : note || (db.persistentKeys ? "保存后重启可用。测试连接不会保存密钥。" : "密钥仅本次运行有效。测试会向官方接口发送一条短消息。")
       }}</small>
     </form>
   </article>

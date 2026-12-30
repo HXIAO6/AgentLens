@@ -16,12 +16,15 @@ class Service:
     def rules(self):
         return self.db.get("settings", "rules")["values"]
 
-    def save_agent(self, a, key=None):
+    def save_agent(self, a, key=None, before_save=None):
         old = self.db.get("agents", key) if key else None
         record = clean(a.model_dump())
         record.update(id=key or uid(), version=old["version"] + 1 if old else 1)
         record["created"] = old.get("created", "") if old else now()
         record["updated"] = now()
+        # 让配置层在取得正式编号后先处理凭据，业务库只保存公开字段。
+        if before_save:
+            before_save(record)
         self.db.put("agents", record)
         self.db.put(
             "history", {**record, "agentId": record["id"], "id": uid(), "date": now()}

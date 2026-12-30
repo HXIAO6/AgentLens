@@ -11,6 +11,10 @@ type Line = {
 export const countText = (x: number) =>
   x.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
 export function facets(qs: Row[], names: string[], passed = false) {
+  // 旧沙箱失败不计入任何参评者的效率或风险优劣，原始轨迹仍可展开
+  qs = qs.filter(
+    (q) => !q.items.some((r: Row) => r.evaluation.environmentIssue),
+  );
   const rows: Line[] = [];
   const all = (q: Row, ok: (e: Row) => boolean) =>
     q.items.every((r: Row) => ok(r.evaluation));

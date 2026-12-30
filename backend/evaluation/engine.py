@@ -22,6 +22,18 @@ def dimension(items):
 
 def evaluate(r, weights=None, *, facts_only=False):
     case = r["case"]
+    # 旧空字段题只要求 JSON，快照中误加的一行限制不再参与核验
+    original = case.get("probe") or {}
+    if (
+        original.get("version") == "3.0"
+        and (original.get("design") or {}).get("code") == "i1.2"
+    ):
+        case = {
+            **case,
+            "mode": "JSON",
+            "criteria": {**case["criteria"], "lines": 0, "output": "JSON"},
+        }
+        r = {**r, "case": case}
     c = Criteria.model_validate(case.get("criteria") or {})
     # 旧用例只有数值模式时，仅依据题面明确写出的格式要求补充约束
     if (

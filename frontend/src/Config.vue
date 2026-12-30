@@ -34,7 +34,7 @@ function environment(provider: string) {
     <article>
       <Bot class="tile" />
       <h2>智能体配置</h2>
-      <p>管理本地或云端模型、提示词与授权。密钥只在当前服务进程有效。</p>
+      <p>管理本地或云端模型、提示词与授权。{{ db.persistentKeys ? "密钥由本机 Windows 账户加密保存。" : "密钥仅本次运行有效。" }}</p>
       <button @click="go(1)">智能体配置</button>
     </article>
     <article>

@@ -8,7 +8,7 @@ import { approveJudge } from "./judging";
 // 复评沿用与新批次一致的固定裁判
 import { differences } from "./reporting";
 const props = defineProps<{ questions: Row[]; models: Row[]; group: string }>();
-const emit = defineEmits<{ reload: []; locate: [n: number] }>();
+const emit = defineEmits<{ reload: []; progress: []; locate: [n: number] }>();
 const info = ref<Row>({}),
   filter = ref(0),
   limit = ref(5);
@@ -23,6 +23,17 @@ const sets = computed(() => {
   ];
 });
 const rows = computed(() => sets.value[filter.value]);
+// 每条进度从服务端读取，完整对比节流刷新，避免 600 条大批次反复重绘
+let lastRefresh = 0,
+  saved = -1;
+async function pause() {
+  try {
+    await api("results/" + props.group + "/pause", {});
+    await poll();
+  } catch (e) {
+    info.value.error = String(e);
+  }
+}
 let timer = 0,
   closed = false;
 // 仅在本批次有后台裁判任务时轮询，完成后取回最新结论
@@ -47,8 +58,18 @@ async function poll(start = false, force = true) {
     const state = await api(url);
     if (closed) return;
     info.value = state;
-    if (state.active) timer = window.setTimeout(() => poll(), 1200);
-    else if (wasActive || start) emit("reload");
+    if (state.active) {
+      if (
+        !state.force &&
+        state.saved !== saved &&
+        Date.now() - lastRefresh > 6500
+      ) {
+        lastRefresh = Date.now();
+        saved = state.saved;
+        emit("progress");
+      }
+      timer = window.setTimeout(() => poll(), 1800);
+    } else if (wasActive || start) emit("reload");
   } catch (e) {
     info.value = { error: String(e) };
   }
@@ -63,36 +84,60 @@ onUnmounted(() => {
   <section class="diff">
     <div class="between">
       <h3>差异与判分</h3>
-      <small v-if="info.active"
-        >{{ info.model || "裁判" }} 判分中　{{ info.done }} /
-        {{ info.total }}</small
-      >
+      <div v-if="info.active" class="row">
+        <b
+          >{{ info.model || "裁判" }} · {{ info.force ? "复评暂存" : "已判分" }}
+          {{ info.done }} / {{ info.total }}</b
+        >
+        <progress
+          :value="info.done"
+          :max="info.total || 1"
+          aria-label="判分进度"
+        />
+        <small v-if="info.concurrency">并发上限 {{ info.concurrency }}</small>
+        <button v-if="info.pausable" @click="pause">暂停判分</button>
+      </div>
       <div v-else-if="info.repeatable" class="row">
         <SemanticJudge :entrants="models.map((m) => m.model)" />
         <!-- 服务端按同一条件筛选，旧版服务仅补缺失成绩 -->
         <button
-          v-if="info.available"
+          v-if="info.available && !info.staged"
           class="primary"
           @click="poll(true, false)"
         >
-          只补评 {{ info.available }} 条
+          {{ info.saved ? "继续判分" : "开始判分" }} {{ info.available }} 条
         </button>
         <button @click="poll(true)">
-          整批复评 {{ info.repeatable }} 条回答
+          {{
+            info.staged
+              ? "继续整批复评 · 已保存 " + info.staged + " / " + info.repeatable
+              : "整批复评 " + info.repeatable + " 条回答"
+          }}
         </button>
       </div>
       <small v-else>当前没有可自动复评的回答</small>
     </div>
+    <p v-if="info.blocked?.length">
+      第
+      {{
+        info.blocked.join("、")
+      }}
+      题有旧版题面或工具问题，受影响的回答已排除。请用新版题库重新作答。
+    </p>
+    <p v-if="info.scopeReview">
+      有 {{ info.scopeReview }} 条旧判分可能误扣补充说明，继续判分可复核。
+    </p>
     <small v-if="info.repeatable && !info.active"
       >{{
         info.autoReview
           ? "裁判初评存疑时自动复审一次。补评只处理缺失、存疑或冲突的回答。"
           : "当前服务只补评缺失成绩，重启后支持存疑回答自动复审。"
-      }}整批复评会重新审核全部回答和轨迹。</small
+      }}整批复评按条暂存，全部完成后统一更新。</small
     >
     <p
       v-if="
         !info.active &&
+        info.available &&
         questions.some((q) =>
           q.items.some((r: Row) => r.evaluation.label === '等待裁判'),
         )

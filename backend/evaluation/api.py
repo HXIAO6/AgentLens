@@ -10,7 +10,7 @@ from ..analysis import analyze
 
 
 class Selection(BaseModel):
-    ids: list[str] = Field(min_length=1, max_length=300)
+    ids: list[str] = Field(min_length=1, max_length=900)
     paired: bool = True
     # 固定权重评完后，可以恢复同一批次的按题型评分
     adaptive: bool = False
