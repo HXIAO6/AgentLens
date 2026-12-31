@@ -1,3 +1,4 @@
+import { activity, totals } from "./comparePath.ts";
 import type { Row } from "./state";
 
 // 只对明确返回的请求做推断，读回同一个文件也不能证明内容正确。
@@ -80,6 +81,7 @@ export function evidence(job: Row) {
 // 保留开头和结尾，优先给异常与写入留位置。长会话在剩余位置均匀抽样。
 export function track(job: Row) {
   const all: Row[] = job.report.steps;
+  const actions = new Map(job.calls.map((c: Row) => [c.id, activity(c)]));
   const chosen = new Set([all[0], all.at(-1)!]);
   for (const s of all.slice().reverse())
     if (
@@ -97,10 +99,12 @@ export function track(job: Row) {
     .map((e: Row) => e.ts);
   const usage = job.report.samples.filter((s: Row) => s.delta != null);
   return {
+    ...totals(all),
     steps: all
       .filter((s) => chosen.has(s))
       .map(({ id, action, area, flags, result, ts }) => ({
         id,
+        activity: actions.get(id) || "其他",
         action,
         area,
         flags,

@@ -214,7 +214,21 @@ def test_ambiguous(tmp_path):
         (tmp_path / "codex" / "sample.log").read_bytes()
     )
     b.tick()
-    assert not b.hub.peers and b.detail(key)["jobs"][0]["status"] == "中断"
+    j = b.detail(key)["jobs"][0]
+    assert not b.hub.peers and j["status"] == "等待"
+    assert len(j["candidates"]) == 2
+    # 再轮询一次仍需明确选择，不能随机挑一个。
+    b.tick()
+    app = FastAPI()
+    app.include_router(b.routes())
+    with TestClient(app) as client:
+        token = j["candidates"][1]["id"]
+        assert (
+            client.post(f"/api/bench/{key}/associate/{j['id']}/{token}").status_code
+            == 200
+        )
+    b.tick()
+    assert b.detail(key)["jobs"][0]["status"] == "完成"
     b.stop(key)
     b.db.engine.dispose()
 
@@ -303,3 +317,163 @@ def test_strategy(tmp_path, monkeypatch):
     saved = b.db.get("bench", key)
     assert saved["strategy"]["participants"][0]["label"] == "A"
     assert "events" not in saved["jobs"][0]
+
+
+def test_workbuddy_wrapped_task(tmp_path):
+    # 真实日志格式含两块环境提示，防止提示中的标记误触发或额外要求被忽略。
+    b = setup_demo(tmp_path)
+    key = b.create(
+        Compare(goal="核对金额", targets=["dsh", "workbuddy"], confirmed=True)
+    )
+    prompt = b.detail(key)["prompt"]
+
+    def block(text):
+        return {"type": "input_text", "text": text}
+
+    reminders = [
+        block(f'<system-reminder data-role="user-context">{prompt}</system-reminder>'),
+        block("<system-reminder>日期</system-reminder>"),
+    ]
+    rows = example("workbuddy", prompt)
+    for extra in ("其他任务", prompt + "额外修改"):
+        rows[0]["content"] = reminders + [block(f"<user_query>{extra}</user_query>")]
+        append(tmp_path, "workbuddy", *rows)
+    b.tick()
+    assert b.detail(key)["jobs"][1]["status"] == "等待"
+    rows[0]["content"] = reminders + [block(f"<user_query>{prompt}</user_query>")]
+    append(tmp_path, "workbuddy", *rows)
+    b.tick()
+    job = b.detail(key)["jobs"][1]
+    assert job["status"] == "完成"
+    assert sum(e["kind"] == "tool" for e in job["events"]) == 1
+    assert "system-reminder" not in str(job)
+
+
+def test_confirm_near_match(tmp_path):
+    # 手动确认必须限定在同一批次及目标，关联后不能再次消费候选。
+    b = setup_demo(tmp_path)
+    key = b.create(Compare(goal="核对", targets=["codex", "dsh"], confirmed=True))
+    append(tmp_path, "dsh", *example("dsh", "核对"))
+    b.tick()
+    j = b.detail(key)["jobs"][1]
+    assert not j.get("events") and j["status"] == "等待"
+    app = FastAPI()
+    app.include_router(b.routes())
+    with TestClient(app) as client:
+        base = f"/api/bench/{key}/associate/{j['id']}/"
+        assert client.post(base + "wrong").status_code == 409
+        url = base + j["candidates"][0]["id"]
+        assert client.post(url).status_code == 200
+        assert client.post(url).status_code == 409
+    b.tick()
+    j = b.detail(key)["jobs"][1]
+    assert j["status"] == "完成" and j["association"] == "缺少编号"
+    assert "candidates" not in b.db.get("bench", key)["jobs"][1]
+    b.stop(key)
+
+
+def test_configured_source_round(tmp_path):
+    # 用自定义 JSONL 的嵌套角色和消息字段验证无需额外适配代码。
+    from backend.observe.connectors import configured
+
+    b = setup_demo(tmp_path)
+    folder = tmp_path / "demo"
+    folder.mkdir()
+    config = {
+        "logs": str(folder),
+        "fields": {"type": "kind"},
+        "events": {"request": "call", "response": "result", "finish": "end"},
+        "userMessage": {"type": "chat", "roleField": "msg.role", "content": "msg.text"},
+    }
+    (tmp_path / "demo.json").write_text(json.dumps(config))
+    src = next(configured(tmp_path))
+    b.hub.registry.sources[src.key] = src
+    key = b.create(Compare(goal="核对", targets=["codex", src.key], confirmed=True))
+    prompt = b.detail(key)["prompt"]
+    log = folder / "a.jsonl"
+
+    def write(*rows):
+        with log.open("a", encoding="utf8") as dest:
+            for row in rows:
+                dest.write(json.dumps(row) + "\n")
+
+    write({"kind": "chat", "msg": {"role": "assistant", "text": prompt}})
+    b.tick()
+    assert b.detail(key)["jobs"][1]["status"] == "等待"
+    write(
+        {"kind": "chat", "msg": {"role": "user", "text": prompt.replace("\n", "  ")}},
+        {"kind": "request", "id": "1", "name": "WebSearch"},
+        {"kind": "response", "id": "1", "status": "completed"},
+        {"kind": "finish"},
+    )
+    b.tick()
+    j = b.detail(key)["jobs"][1]
+    assert j["status"] == "完成"
+    assert j["events"][2]["risks"][0]["title"] == "外部网络请求"
+    b.stop(key)
+
+
+def test_goal_without_constraints_and_stale_choice(tmp_path):
+    # 同时漏贴编号和限制时只推荐，不自动假定客户端收到了任务限制。
+    b = setup_demo(tmp_path)
+    key = b.create(
+        Compare(
+            goal="审查文档",
+            readonly=True,
+            offline=True,
+            targets=["codex", "dsh"],
+            confirmed=True,
+        )
+    )
+    append(tmp_path, "codex", *example("codex", "审查文档"))
+    b.tick()
+    job = b.detail(key)["jobs"][0]
+    candidate = job["candidates"][0]
+    assert candidate["reason"] == "未带任务限制"
+    (tmp_path / "codex" / "sample.log").write_text("")
+    b.tick()
+    assert "candidates" not in b.detail(key)["jobs"][0]
+    app = FastAPI()
+    app.include_router(b.routes())
+    with TestClient(app) as client:
+        assert (
+            client.post(
+                f"/api/bench/{key}/associate/{job['id']}/{candidate['id']}"
+            ).status_code
+            == 409
+        )
+    assert not b.hub.peers
+    b.stop(key)
+
+
+def test_manual_only_new_turns(tmp_path):
+    # 旧会话、其他轮次和无关消息正文都不会自动进入结果。
+    b = setup_demo(tmp_path)
+    append(tmp_path, "dsh", *example("dsh", "开始前的旧任务"))
+    key = b.create(
+        Compare(goal="请整理本次会议纪要", targets=["codex", "dsh"], confirmed=True)
+    )
+    append(
+        tmp_path,
+        "dsh",
+        *example("dsh", "无关消息"),
+        *example("dsh", "请整理本次会议纪要吧"),
+    )
+    b.tick()
+    job = b.detail(key)["jobs"][1]
+    assert len(job["candidates"]) == 1 and job["candidates"][0]["reason"] == "内容相似"
+    app = FastAPI()
+    app.include_router(b.routes())
+    with TestClient(app) as client:
+        options = client.get(f"/api/bench/{key}/candidates/{job['id']}").json()
+        assert len(options) == 2 and "无关消息" not in str(options)
+        token = next(c["id"] for c in options if c["turn"] == 1)
+        assert (
+            client.post(f"/api/bench/{key}/associate/{job['id']}/{token}").status_code
+            == 200
+        )
+    b.tick()
+    result = b.detail(key)["jobs"][1]
+    assert result["association"] == "内容未匹配" and result["status"] == "完成"
+    assert sum(e["kind"] == "tool" for e in result["events"]) == 1
+    b.stop(key)

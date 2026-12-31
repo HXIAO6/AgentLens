@@ -150,6 +150,9 @@ def signals(raw, row, root):
             (name + "\0" + value).encode(errors="replace"), key=_SALT, digest_size=12
         ).hexdigest()
     # 补丁和示例文件正文不参与命令检测，工具参数只保留风险种类。
+    # 搜索工具通常只有查询词，没有 URL。只标识请求，不推断外发了哪些数据。
+    if name in ("websearch", "web_search", "web.search", "search_web"):
+        network_risk(flag, False)
     if name in ("web_fetch", "webfetch", "fetch_url", "http_request"):
         url = data.get("url")
         if isinstance(url, str) and external(url):
@@ -205,6 +208,17 @@ def signals(raw, row, root):
             "command",
             "execute_command",
         ):
+            # 只保留动作类别。执行含断言的脚本不等于断言全部通过。
+            row["activity"] = "终端命令"
+            if re.search(
+                r"(?im)(?:^|[;&|])\s*(?:python(?:3(?:\.\d+)?)?(?:\.exe)?|node|py)(?:\s|$)",
+                cmd,
+            ):
+                row["activity"] = "运行脚本"
+                if re.search(r"(?m)^\s*assert\s+\S", cmd):
+                    row["activity"] = "脚本含断言"
+            elif re.match(r"(?i)^\s*(?:pwd|ls|dir|which|where|Get-ChildItem)\b", cmd):
+                row["activity"] = "查看环境"
             # 分开提取写入目标，避免把同条命令中只读的其他目录当作修改范围。
             written = []
             exposed = False

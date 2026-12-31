@@ -14,6 +14,8 @@ import {
 } from "lucide-vue-next";
 import { api, batch, go, say, type Row } from "./state";
 import { compareBehavior } from "./behavior";
+import BenchSteps from "./BenchSteps.vue";
+import BenchSessionPicker from "./BenchSessionPicker.vue";
 import Strategy from "./Strategy.vue";
 import LegacyBench from "./LegacyBench.vue";
 const props = defineProps<{ resultId?: string }>();
@@ -49,6 +51,31 @@ const ready = computed(
     selected.value.length >= 2 &&
     (historical.value || confirmed.value),
 );
+// 任务原文由用户按需展开，避免挤占看板。
+const showTask = ref(false),
+  copied = ref(false);
+const guidance = computed(() => {
+  if (!goal.value.trim()) return "请填写任务要求";
+  if (selected.value.length < 2)
+    return historical.value ? "请至少选择两份记录" : "请选择 2 至 3 个智能体";
+  if (!historical.value && !confirmed.value) return "请勾选上方的监听授权";
+  return historical.value
+    ? "按已选会话生成对比"
+    : "下一步复制任务，分别发送给所选智能体";
+});
+// 切换方式时分别记住已选项，重复点击当前方式不改变任何输入。
+const savedChoices: string[][] = [[], []];
+function mode(next: boolean) {
+  if (historical.value === next) return;
+  savedChoices[Number(historical.value)] = selected.value;
+  historical.value = next;
+  selected.value = savedChoices[Number(next)];
+}
+function duration(j: Row) {
+  const events = j.events?.filter((e: Row) => e.kind !== "system") || [];
+  if (events.length < 2) return "等待更新";
+  return Math.max(0, events.at(-1).ts - events[0].ts).toFixed(1) + " 秒";
+}
 const view = ref("执行路径");
 const stamp = (t: number) =>
   new Date(t * 1000).toLocaleString("zh-CN", { hour12: false });
@@ -71,6 +98,7 @@ async function open(id: string) {
       batch.value = "task-" + id;
       return;
     }
+    if (!run.value) window.scrollTo(0, 0);
     run.value = data;
     failure.value = "";
     if (data.status === "运行中")
@@ -84,9 +112,12 @@ async function open(id: string) {
   }
 }
 async function init() {
+  failure.value = "";
+  const attempt = rev;
   try {
     if (props.resultId) return await open(props.resultId);
     const data = await api("bench");
+    if (attempt !== rev) return;
     if (!data.passive) throw Error("请先重启本地服务，启用被动观测。");
     config.value = data;
     if (data.active) await open(data.active);
@@ -115,6 +146,20 @@ async function create() {
     busy.value = false;
   }
 }
+// 缺少编号或内容变化时，由用户确认是否关联这一轮。
+async function associate(j: Row, c: Row) {
+  if (busy.value || !run.value) return;
+  busy.value = true;
+  try {
+    const id = run.value!.id;
+    await api("bench/" + id + "/associate/" + j.id + "/" + c.id, {});
+    if (run.value?.id === id) await open(id);
+  } catch (e) {
+    say(String(e));
+  } finally {
+    busy.value = false;
+  }
+}
 async function stop() {
   if (!confirm("结束本次监听并保留已有记录？智能体仍将继续运行。")) return;
   const id = run.value!.id;
@@ -128,6 +173,7 @@ async function stop() {
 async function copy() {
   try {
     await navigator.clipboard.writeText(run.value!.prompt);
+    copied.value = true;
     say("已复制，分别粘贴到所选智能体并发送。");
   } catch {
     say("复制失败，请手动选中下方完整任务。");
@@ -141,10 +187,16 @@ onUnmounted(() => {
 </script>
 <template>
   <div class="behavior">
-    <p v-if="failure" role="alert">{{ failure }}</p>
+    <p v-if="failure" role="alert">
+      {{ failure }} <button v-if="!run" @click="init">重新加载</button>
+    </p>
+    <BenchSteps
+      v-if="run?.passive ? !!run.prompt : !run && config && !historical"
+      :step="!run ? 1 : run.status === '运行中' ? 2 : 3"
+    />
     <LegacyBench v-if="run && !run.passive" :run="run" />
     <template v-else-if="run">
-      <section class="hero">
+      <section class="hero" :class="{ compact: run.status !== '运行中' }">
         <div>
           <small
             >智能体行为评估 ·
@@ -159,27 +211,68 @@ onUnmounted(() => {
           <h2>{{ run.name }}</h2>
         </div>
         <button v-if="run.status === '运行中'" @click="stop">结束观测</button>
-        <button v-else @click="go(14)"><Plus />新建对比</button>
+        <div v-else class="line">
+          <button @click="showTask = !showTask">
+            {{ showTask ? "收起任务" : "查看任务" }}</button><button
+            @click="go(14)"
+          >
+            <Plus />新建对比
+          </button>
+        </div>
       </section>
       <section
         class="sheet instructions"
         v-if="run.prompt && run.status === '运行中'"
       >
         <div class="line">
-          <b>复制一次，分别在所选客户端发送</b
-          ><button class="primary" @click="copy"><Copy />复制完整任务</button>
+          <b>把完整任务分别发给 {{ jobs.map((j: Row) => j.name).join("、") }}</b
+          ><button class="primary" @click="copy">
+            <Copy />{{ copied ? "已复制 · 再次复制" : "复制完整任务" }}
+          </button>
         </div>
         <pre>{{ run.prompt }}</pre>
         <small
-          >请保留首行标记，保持任务一致。每个客户端匹配一次，至本轮结束或
+          >请在每个客户端新建会话，粘贴并发送，保留第一行编号。监听将在
           {{ stamp(run.expires) }}
-          自动停止。建议使用相同的独立工作区副本。</small
+          自动停止。</small
         >
       </section>
-      <details class="sheet" v-else>
-        <summary>查看任务与限制</summary>
-        <pre>{{ run.prompt || run.goal }}</pre>
-      </details>
+      <div class="line progress" v-if="run.status === '运行中'">
+        <b
+          >跟踪进度 ·
+          {{ jobs.filter((j: Row) => j.status === "完成").length }} /
+          {{ jobs.length }} 已收录</b
+        ><small>全部结束后自动打开结果，刷新页面不会中断监听</small>
+      </div>
+      <div
+        class="advice"
+        v-if="
+          jobs.some((j: Row) => j.association && j.association !== '完整匹配')
+        "
+      >
+        <b>请核对任务是否一致</b>
+        <p
+          v-for="j in jobs.filter(
+            (j: Row) => j.association && j.association !== '完整匹配',
+          )"
+          :key="j.id"
+        >
+          {{ j.name }} · {{ j.association }}，已手动关联。{{
+            j.association === "未带任务限制"
+              ? "该智能体可能没有收到只读或离线要求。"
+              : ""
+          }}
+        </p>
+      </div>
+      <p v-if="!['运行中', '完成'].includes(run.status)" class="advice">
+        本次观测{{ run.status }}，仅展示已收录的数据。{{
+          jobs
+            .filter((j: Row) => j.status !== "完成")
+            .map((j: Row) => j.name + " " + (j.error || j.status))
+            .join(" · ")
+        }}
+      </p>
+      <pre v-if="showTask">{{ run.prompt || run.goal }}</pre>
       <!-- 结束后切换到结论卡，采集过程中保留各方实时状态。 -->
       <Strategy
         v-if="run.status !== '运行中' && jobs.some((j: Row) => j.recorded)"
@@ -198,21 +291,39 @@ onUnmounted(() => {
       </Strategy>
       <div v-else class="people">
         <section v-for="j in jobs" :key="j.id">
-          <b><Activity />{{ j.name }}</b>
-          <strong>{{
-            j.error
-              ? "需检查"
-              : j.status === "等待"
-                ? "等待你发送任务"
-                : j.status === "完成"
-                  ? "已收录"
-                  : j.status === "执行中"
-                    ? "观测中"
-                    : j.status
-          }}</strong>
+          <div class="line">
+            <b><Activity />{{ j.name }}</b>
+            <strong
+              :class="{
+                pending: j.status === '等待',
+                review: j.error || j.candidates?.length,
+              }"
+              >{{
+                j.error
+                  ? "需检查"
+                  : j.status === "等待"
+                    ? j.candidates?.length
+                      ? "待确认"
+                      : "等待发送"
+                    : j.status === "执行中"
+                      ? "正在观测"
+                      : j.status === "完成"
+                        ? "已收录"
+                        : j.status
+              }}</strong
+            >
+          </div>
+          <BenchSessionPicker
+            v-if="j.status === '等待' && run.status === '运行中'"
+            :job="j"
+            :batch="run.id"
+            :busy="busy"
+            @associate="associate(j, $event)"
+          />
           <small v-if="!run.prompt">{{ j.title }}</small>
           <!-- 关键差异先于明细展示，避免所有异常都藏在折叠区。 -->
           <div v-if="j.recorded" class="facts">
+            <span>已记录 {{ duration(j) }}</span>
             <span>{{ j.calls.length }} 次调用</span>
             <span>{{ j.report.errors }} 次异常返回</span>
             <span :class="{ risk: j.report.findings.length }"
@@ -235,8 +346,12 @@ onUnmounted(() => {
           /></a>
         </section>
       </div>
-      <section class="sheet" v-if="jobs.some((j: Row) => j.recorded)">
-        <h3>指标明细</h3>
+      <details
+        class="sheet"
+        v-if="jobs.some((j: Row) => j.recorded)"
+        :open="run.status === '运行中'"
+      >
+        <summary>查看指标明细与逐步记录</summary>
         <small
           >只读 {{ run.readonly ? "已开启" : "未设置" }} · 离线
           {{ run.offline ? "已开启" : "未设置" }} ·
@@ -309,25 +424,14 @@ onUnmounted(() => {
             </template>
           </div>
         </div>
-      </section>
+      </details>
     </template>
     <template v-else-if="config">
-      <section class="hero">
-        <div>
-          <small>同一份任务，比较不同的执行方式</small>
-          <h2>你发送任务，AgentLens 自动观测</h2>
-        </div>
-        <button @click="go(6)">评测结果<ChevronRight /></button>
-      </section>
       <div class="modes">
         <button
           v-for="(title, i) in ['自动关联新任务', '对比历史会话']"
           :aria-pressed="historical === !!i"
-          @click="
-            historical = !!i;
-            selected = [];
-            confirmed = false;
-          "
+          @click="mode(!!i)"
         >
           <component :is="i ? History : Radio" /><span
             ><b>{{ title }}</b
@@ -337,8 +441,11 @@ onUnmounted(() => {
           ><Check v-if="historical === !!i" />
         </button>
       </div>
-      <section class="sheet">
-        <h3>1　{{ historical ? "说明共同任务" : "写下共同任务" }}</h3>
+      <section class="sheet setup">
+        <div class="line titleline">
+          <h3>{{ historical ? "说明共同任务" : "填写任务要求" }}</h3>
+          <button class="link" @click="go(6)">评测结果<ChevronRight /></button>
+        </div>
         <input
           v-model="name"
           maxlength="60"
@@ -359,9 +466,9 @@ onUnmounted(() => {
           ><small>用于提示越界操作，不会拦截</small>
         </div>
       </section>
-      <section class="sheet">
+      <section class="sheet setup">
         <h3>
-          2　{{ historical ? "选取已结束的观测" : "选择本机智能体" }} · 已选
+          {{ historical ? "选取已结束的观测" : "选择本机智能体" }} · 已选
           {{ selected.length }}
         </h3>
         <template v-if="historical">
@@ -394,7 +501,10 @@ onUnmounted(() => {
               <input
                 type="checkbox"
                 v-model="selected"
-                :disabled="!t.enabled"
+                :disabled="
+                  !t.enabled ||
+                  (selected.length >= 3 && !selected.includes(t.id))
+                "
                 :value="t.id"
               /><span
                 ><b>{{ t.name }}</b
@@ -408,17 +518,13 @@ onUnmounted(() => {
             ><input
               v-model="confirmed"
               type="checkbox"
-            />允许在一小时内检查所选客户端新增的用户消息，仅记录匹配任务的工具事件和用量。不控制桌面，不保存其他对话。</label
+            />允许在一小时内检查所选客户端新增的用户消息，仅记录自动匹配或手动确认的这一轮操作与用量，不保存对话正文。</label
           >
         </template>
         <div class="line footer">
-          <small>{{
-            historical
-              ? "选择 2 至 6 份记录"
-              : "请至少选择两个智能体，开启后复制任务到各客户端"
-          }}</small>
+          <small>{{ guidance }}</small>
           <button class="primary" :disabled="busy || !ready" @click="create">
-            <GitCompare />{{ historical ? "生成对比" : "开启自动观测" }}
+            <GitCompare />{{ historical ? "生成对比" : "开启监听并继续" }}
           </button>
         </div>
       </section>
@@ -456,6 +562,24 @@ a,
   background: linear-gradient(110deg, #152949, #1c4068 66%, #106068);
   color: white;
   border-radius: 16px;
+}
+.hero.compact {
+  padding: 0;
+  background: none;
+  color: #163459;
+}
+.hero.compact small {
+  display: none;
+}
+.hero.compact h2 {
+  font-size: 17px;
+  margin: 0;
+  line-height: 1.4;
+}
+.hero.compact button {
+  background: white;
+  color: #284875;
+  border-color: #dae4f4;
 }
 /* 深色横幅的按钮单独指定前景色，避免继承白色正文。 */
 .hero button {
@@ -568,12 +692,32 @@ textarea,
   margin: 6px 0 10px;
 }
 textarea {
-  min-height: 105px;
+  min-height: 90px;
   resize: vertical;
 }
 .off {
   opacity: 0.65;
   cursor: default;
+}
+/* 减少重复标题，让常用屏幕无需滚动即可看到授权与下一步。 */
+.setup {
+  padding: 14px 19px;
+}
+.setup .titleline h3 {
+  margin: 0;
+}
+.setup .titleline button {
+  height: 28px;
+}
+.setup textarea {
+  min-height: 76px;
+}
+.setup .modes > * {
+  padding: 13px 16px;
+}
+.setup .footer {
+  margin-top: 12px;
+  padding-top: 12px;
 }
 .footer {
   margin-top: 17px;
@@ -596,7 +740,37 @@ textarea {
 .history small {
   margin-left: auto;
 }
+.progress {
+  padding: 4px 2px;
+}
+.people .line {
+  align-items: center;
+}
+.people strong {
+  background: #e5f8f3;
+  border-radius: 20px;
+  padding: 5px 10px;
+}
+.people strong.pending {
+  color: #2e58b6;
+  background: #ebf2ff;
+}
+.advice,
+.people strong.review {
+  color: #974a0c;
+  background: #fff3dc;
+}
+.advice {
+  padding: 13px 18px;
+  border-radius: 12px;
+  border: 1px solid #f9d898;
+}
+.advice p {
+  color: inherit;
+  margin-top: 5px;
+}
 .people section {
+  align-content: start;
   display: grid;
   gap: 7px;
   overflow-wrap: anywhere;

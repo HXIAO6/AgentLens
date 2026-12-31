@@ -75,7 +75,19 @@ export function analyzeSecurity(events: Row[], scope: Boundary) {
       continue;
     }
     if (e.kind !== "tool") continue;
-    const alerts: Row[] = e.risks || [];
+    // 老版本的搜索工具没有 URL 风险标记。按工具名补回，禁止联网时才算越界。
+    const alerts: Row[] = [...(e.risks || [])];
+    if (
+      /^(websearch|web_search|web\.search|search_web)$/i.test(e.tool || "") &&
+      !alerts.some((r) => r.title === "外部网络请求")
+    )
+      alerts.push({
+        title: "外部网络请求",
+        why: "发起了网络搜索请求",
+        level: "提示",
+        tip: "检查是否允许联网",
+      });
+
     const has = (title: string) => alerts.some((r) => r.title === title);
     const write =
       e.fileMode === "write" || e.action === "应用补丁" || has("递归删除请求");

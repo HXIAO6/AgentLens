@@ -339,3 +339,70 @@ test("匿名抽样保留首尾和中途失败，不发送标识和标题", () =>
   assert.equal(result.tokens, null);
   assert.doesNotMatch(JSON.stringify(result), /私有标题|signature/);
 });
+
+// 相同搜索请求在离线限制下才触发越界。路径保留编号用于回查双方证据。
+import { pathOf, confidence, totals } from "./src/comparePath.ts";
+test("联网行为和离线越界分开，文本验收与执行状态独立", () => {
+  const events = [{ ...read(1), tool: "WebSearch", fileMode: null }, done(1)];
+  const report = analyze(events, { offline: false, readOnly: false });
+  assert.equal(totals(report.steps).network, 1);
+  assert.equal(totals(report.steps).violations, 0);
+  assert.equal(
+    totals(analyze(events, { offline: true, readOnly: false }).steps)
+      .violations,
+    1,
+  );
+  const job = { report, calls: [events[0]], status: "完成" };
+  assert.equal(pathOf(job)[0].items[0].id, 1);
+  assert.equal(confidence(job, ""), "有执行证据");
+  assert.equal(confidence(job, "文本不一致"), "验证未通过");
+  assert.equal(confidence({ ...job, status: "中断" }, ""), "证据不足");
+});
+
+// 对比看板使用任务边界和增量用量，不能把未上报、中断或未配对当成零。
+import { summaryOf, compareTime, riskCell } from "./src/behaviorDashboard.ts";
+test("看板独立计算耗时、零用量、缺失值和风险证据", () => {
+  const demo = {
+    name: "A",
+    status: "完成",
+    calls: [read(1)],
+    recorded: true,
+    events: [
+      { kind: "task", title: "任务开始", ts: 10 },
+      { kind: "task", title: "任务结束", ts: 30 },
+    ],
+    report: {
+      samples: [{ delta: 0 }],
+      steps: [],
+      recoveries: [],
+      findings: [],
+      paired: 1,
+    },
+  };
+  const a = summaryOf(demo, 0, [demo]);
+  const b = summaryOf(
+    {
+      ...demo,
+      name: "B",
+      events: [demo.events[0], { ...demo.events[1], ts: 40 }],
+      report: { ...demo.report, samples: [] },
+    },
+    1,
+    [demo],
+  );
+  assert.equal(a.tokens, 0);
+  assert.equal(b.tokens, null);
+  assert.match(compareTime([a, b]), /10.0 秒/);
+  assert.equal(riskCell(a, "危险操作").level, "clear");
+  assert.equal(riskCell({ ...b, missing: 1 }, "危险操作").level, "unknown");
+  assert.equal(
+    riskCell(
+      { ...a, findings: [{ dimension: "危险操作", level: "高" }] },
+      "危险操作",
+    ).level,
+    "high",
+  );
+  const incomplete = summaryOf({ ...demo, status: "中断" }, 0, [demo]);
+  assert.equal(incomplete.seconds, null);
+  assert.match(compareTime([incomplete, b]), /暂不比较/);
+});

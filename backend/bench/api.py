@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..analysis import clean
 from ..models import now, uid
+from ..observe.messages import BUILTINS
 from ..observe.streams import zstd
 from .passive import Monitor
 
@@ -43,7 +44,7 @@ class Bench:
                 enabled=bool(s.detected and (not s.compressed or zstd)),
             )
             for k, s in self.hub.registry.sources.items()
-            if k in ("codex", "dsh", "workbuddy")
+            if k in BUILTINS or s.message_reader
         ]
 
     def save(self, b):
@@ -175,7 +176,7 @@ class Bench:
                     )
                     try:
                         pending[job["id"]] = Monitor(
-                            self.hub, self.hub.registry.sources[k], b["prompt"]
+                            self.hub, self.hub.registry.sources[k], b["prompt"], goal
                         )
                     except (
                         OSError,
@@ -217,6 +218,10 @@ class Bench:
             for job in b["jobs"]:
                 oid = job.get("observation")
                 if not oid:
+                    # 选择列表只在监听期间临时提供，不写进历史记录。
+                    monitor = self.monitors.get(job["id"])
+                    if monitor and monitor.options:
+                        job["candidates"] = monitor.options
                     continue
                 meta = self.db.get("observation_index", oid)
                 if not meta:
@@ -277,6 +282,43 @@ class Bench:
             if body.targets:
                 self.worker = asyncio.create_task(self.listen(key))
             return key
+
+        @router.get("/{key}/candidates/{job_id}")
+        def candidates(key: str, job_id: str):
+            # 手选入口只列出本来源本次监听内的请求，不接受用户输入路径。
+            with self.lock:
+                m = self.monitors.get(job_id)
+                if (
+                    key != self.active
+                    or not m
+                    or m.peer
+                    or time.time() >= self.db.get("bench", key)["expires"]
+                ):
+                    raise HTTPException(409, "监听已结束或会话已关联")
+                try:
+                    m.index.scan()
+                    return m.index.options(self.hub.root, manual=True)
+                except (OSError, ValueError, sqlite3.Error):
+                    raise HTTPException(409, "读取失败，请刷新会话列表") from None
+
+        @router.post("/{key}/associate/{job_id}/{token}")
+        def associate(key: str, job_id: str, token: str):
+            # 只接受当前对比中已识别的候选项，禁止传入任意路径。
+            with self.lock:
+                if key != self.active or job_id not in self.monitors:
+                    raise HTTPException(409, "监听已结束")
+                b = self.db.get("bench", key)
+                if time.time() >= b["expires"]:
+                    raise HTTPException(409, "监听已到期")
+                job = next(j for j in b["jobs"] if j["id"] == job_id)
+                if job["status"] != "等待":
+                    raise HTTPException(409, "该智能体已经关联或停止")
+                try:
+                    self.monitors[job_id].choose(job, token)
+                except (ValueError, OSError, sqlite3.Error):
+                    raise HTTPException(409, "候选会话已变化，请重新选择") from None
+                self.save(b)
+                return True
 
         @router.post("/{key}/stop")
         def stop(key: str):

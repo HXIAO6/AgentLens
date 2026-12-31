@@ -11,6 +11,7 @@ import re
 
 from ..analysis import clean
 from . import events, streams
+from .messages import configured_reader
 from .catalog import catalog, local_path, usable
 from .desktop import sessions, Tail, recent_offset, HOME
 
@@ -47,6 +48,9 @@ class Source:
     compressed: bool = False
     # 被动任务匹配只需要日志位置，不必反复读取标题、项目和桌面配置。
     log_paths: Callable | None = None
+
+    # 可选用户事件映射，仅明确声明后才参与自动对比。
+    message_reader: Callable | None = None
 
     def open(self, path, recent):
         if not self.decoder:
@@ -206,13 +210,15 @@ def configured(folder):
             "jsonl": events.mapped(spec),
         }.get(str(spec.get("format", "jsonl")))
         if decode:
-            yield from_logs(
+            source = from_logs(
                 "custom-" + file.stem,
                 clean(str(spec.get("name") or file.stem))[:40],
                 directory,
                 discover,
                 decode,
             )
+            source.message_reader = configured_reader(spec)
+            yield source
 
 
 class Registry:
